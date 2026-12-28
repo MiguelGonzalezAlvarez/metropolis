@@ -174,7 +174,7 @@ export class RoomManager {
   }
 
   private disconnectKey(roomCode: string, playerId: string): string {
-    return `${roomCode.toUpperCase()}:${playerId}`;
+    return `${roomCode.trim().toUpperCase()}:${playerId}`;
   }
 
   private clearDisconnectTimer(roomCode: string, playerId: string): void {
@@ -186,13 +186,49 @@ export class RoomManager {
     }
   }
 
+  private clearRoomDisconnectTimers(roomCode: string): void {
+    const prefix = `${roomCode.trim().toUpperCase()}:`;
+    for (const [key, timer] of this.disconnectTimers.entries()) {
+      if (key.startsWith(prefix)) {
+        clearTimeout(timer);
+        this.disconnectTimers.delete(key);
+      }
+    }
+  }
+
   private clearBotTimer(roomCode: string): void {
-    const normalized = roomCode.toUpperCase();
+    const normalized = roomCode.trim().toUpperCase();
     const timer = this.botTimers.get(normalized);
     if (timer) {
       clearTimeout(timer);
       this.botTimers.delete(normalized);
     }
+  }
+
+  private clearRoomTimers(roomCode: string): void {
+    this.clearBotTimer(roomCode);
+    this.clearRoomDisconnectTimers(roomCode);
+  }
+
+  getPendingTimerCounts(roomCode?: string): { disconnectTimers: number; botTimers: number } {
+    if (!roomCode) {
+      return {
+        disconnectTimers: this.disconnectTimers.size,
+        botTimers: this.botTimers.size,
+      };
+    }
+    const normalized = roomCode.trim().toUpperCase();
+    const prefix = `${normalized}:`;
+    let disconnectTimers = 0;
+    for (const key of this.disconnectTimers.keys()) {
+      if (key.startsWith(prefix)) {
+        disconnectTimers += 1;
+      }
+    }
+    return {
+      disconnectTimers,
+      botTimers: this.botTimers.has(normalized) ? 1 : 0,
+    };
   }
 
   private checkRateLimit(socketId: string): boolean {
@@ -561,7 +597,7 @@ export class RoomManager {
 
       const remainingHumans = state.playerOrder.filter((id) => !state.players[id]?.isBot);
       if (state.playerOrder.length === 0 || remainingHumans.length === 0) {
-        this.clearBotTimer(normalized);
+        this.clearRoomTimers(normalized);
         await this.store.delete(normalized);
         this.meta.delete(normalized);
         return { ok: true, data: { left: true } };
@@ -742,6 +778,9 @@ export class RoomManager {
     await this.loadMeta(normalized);
 
     if (state.phase === 'lobby' || state.phase === 'game_over') {
+      if (state.phase === 'game_over') {
+        this.clearRoomTimers(normalized);
+      }
       player.isConnected = false;
       player.disconnectedAt = Date.now();
       state.version += 1;
@@ -795,6 +834,9 @@ export class RoomManager {
   }
 
   private async persistAndBroadcast(state: GameState, events: GameEvent[]): Promise<void> {
+    if (state.phase === 'game_over') {
+      this.clearRoomTimers(state.roomCode);
+    }
     await Promise.all([
       this.store.set(state.roomCode, state),
       this.loadMeta(state.roomCode),
@@ -803,7 +845,7 @@ export class RoomManager {
     this.emitGameState(state, events);
 
     if (state.phase === 'game_over') {
-      this.clearBotTimer(state.roomCode);
+      this.clearRoomTimers(state.roomCode);
       await this.recordMatchIfNeeded(state);
       return;
     }
@@ -894,20 +936,22 @@ export class RoomManager {
   }
 
   private scheduleBotIfNeeded(state: GameState): void {
-    this.clearBotTimer(state.roomCode);
+    const normalized = state.roomCode.trim().toUpperCase();
+    this.clearBotTimer(normalized);
     const botId = this.findEligibleBot(state);
     if (!botId) return;
 
     const timer = setTimeout(() => {
-      void this.runBotStep(state.roomCode, botId);
+      void this.runBotStep(normalized, botId);
     }, this.botStepDelayMs);
     timer.unref();
-    this.botTimers.set(state.roomCode, timer);
+    this.botTimers.set(normalized, timer);
   }
 
   private async runBotStep(roomCode: string, botId: string): Promise<void> {
-    this.botTimers.delete(roomCode);
-    const state = await this.store.get(roomCode);
+    const normalized = roomCode.trim().toUpperCase();
+    this.botTimers.delete(normalized);
+    const state = await this.store.get(normalized);
     if (!state || state.phase === 'game_over' || state.phase === 'lobby') return;
 
     const action = chooseBotAction(state, botId, this.rng);
