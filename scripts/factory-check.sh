@@ -27,9 +27,9 @@ cd "${REPO_ROOT}"
 
 GATES=(
   "ip-guard|npm run ip-guard"
+  "build|npm run build"
   "typecheck|npm run typecheck"
   "test|npm test"
-  "build|npm run build"
 )
 
 RESULTS=()

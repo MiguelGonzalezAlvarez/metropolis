@@ -12,3 +12,4 @@ Accumulated repository conventions, environment notes, and failure modes discove
 - **Anti-copyright guard**: `scripts/ip-guard.mjs` scans source files in `packages/` and `apps/` to block forbidden trademarks/terms automatically inside `factory:check` and GitHub Actions CI.
 - **Zero-infra local testing**: `apps/server` uses Redis (`REDIS_URL`) and PostgreSQL (`DATABASE_URL`) adapters when present, and automatically falls back to in-memory implementations so tests and local previews run immediately with zero external services.
 - **Currency**: Use `CR` (Créditos) everywhere instead of classic dollar bills.
+- **Clean-checkout CI order**: Always run `npm run build` before `npm run typecheck` in CI and `scripts/factory-check.sh`, because `@metropolis/web` and `@metropolis/server` import declaration files from `@metropolis/shared/dist` and `@metropolis/engine/dist` (which do not exist on a fresh clone).

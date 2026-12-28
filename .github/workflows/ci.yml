@@ -35,11 +35,11 @@ jobs:
       - name: Anti-Copyright IP Guard
         run: npm run ip-guard
 
+      - name: Build all workspaces
+        run: npm run build
+
       - name: TypeScript typecheck
         run: npm run typecheck
 
       - name: Run tests
         run: npm test
-
-      - name: Build all workspaces
-        run: npm run build
