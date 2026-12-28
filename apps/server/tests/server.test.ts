@@ -640,4 +640,111 @@ describe('@metropolis/server integration', () => {
 
     await persistentBacking.close();
   });
+
+  it('clears room-scoped disconnectTimers when transitioning to game_over without affecting other rooms', async () => {
+    const { server, baseUrl } = await bootServer({
+      reconnectGraceMs: 120,
+      botStepDelayMs: 5000,
+    });
+
+    // Room A: 2 players (Alice, Bob)
+    const aliceA = await connectClient(baseUrl);
+    const bobA = await connectClient(baseUrl);
+    const createA = await emitWithAck<{
+      roomCode: string;
+      playerId: string;
+    }>(aliceA, 'room:create', { playerName: 'AliceA' });
+    if (!createA.ok) throw new Error('Room A create failed');
+    const roomCodeA = createA.data.roomCode;
+
+    const joinA = await emitWithAck<{ playerId: string }>(bobA, 'room:join', {
+      roomCode: roomCodeA,
+      playerName: 'BobA',
+    });
+    if (!joinA.ok) throw new Error('Room A join failed');
+    const bobAId = joinA.data.playerId;
+
+    const startA = await emitWithAck<{ state: GameState }>(aliceA, 'room:start');
+    expect(startA.ok).toBe(true);
+
+    // Room B: 2 players (Carol, Dave) — must remain isolated when Room A finishes
+    const carolB = await connectClient(baseUrl);
+    const daveB = await connectClient(baseUrl);
+    const createB = await emitWithAck<{
+      roomCode: string;
+      playerId: string;
+    }>(carolB, 'room:create', { playerName: 'CarolB' });
+    if (!createB.ok) throw new Error('Room B create failed');
+    const roomCodeB = createB.data.roomCode;
+
+    const joinB = await emitWithAck<{ playerId: string }>(daveB, 'room:join', {
+      roomCode: roomCodeB,
+      playerName: 'DaveB',
+    });
+    if (!joinB.ok) throw new Error('Room B join failed');
+    const daveBId = joinB.data.playerId;
+
+    const startB = await emitWithAck<{ state: GameState }>(carolB, 'room:start');
+    expect(startB.ok).toBe(true);
+
+    // Disconnect BobA (Room A) and DaveB (Room B) to arm disconnect timers in both rooms
+    const bobDisconnectedRoomUpdate = waitForEvent<{ state: GameState }>(
+      aliceA,
+      'room:updated',
+      (payload) => payload.state.players[bobAId]?.isConnected === false,
+    );
+    const daveDisconnectedRoomUpdate = waitForEvent<{ state: GameState }>(
+      carolB,
+      'room:updated',
+      (payload) => payload.state.players[daveBId]?.isConnected === false,
+    );
+
+    bobA.disconnect();
+    daveB.disconnect();
+    await Promise.all([bobDisconnectedRoomUpdate, daveDisconnectedRoomUpdate]);
+
+    expect(server.roomManager.getPendingTimerCounts(roomCodeA)).toEqual({
+      disconnectTimers: 1,
+      botTimers: 0,
+    });
+    expect(server.roomManager.getPendingTimerCounts(roomCodeB)).toEqual({
+      disconnectTimers: 1,
+      botTimers: 0,
+    });
+
+    // AliceA declares voluntary bankruptcy -> Room A transitions immediately to game_over
+    const bankruptAck = await emitWithAck<{ state: GameState }>(aliceA, 'game:action', {
+      type: 'DECLARE_BANKRUPTCY',
+    });
+    expect(bankruptAck.ok).toBe(true);
+    if (bankruptAck.ok) {
+      expect(bankruptAck.data.state.phase).toBe('game_over');
+      expect(bankruptAck.data.state.winnerId).toBe(bobAId);
+    }
+
+    // Room A timers must be cleared immediately, while Room B stays armed
+    expect(server.roomManager.getPendingTimerCounts(roomCodeA)).toEqual({
+      disconnectTimers: 0,
+      botTimers: 0,
+    });
+    expect(server.roomManager.getPendingTimerCounts(roomCodeB)).toEqual({
+      disconnectTimers: 1,
+      botTimers: 0,
+    });
+
+    // Wait past reconnectGraceMs: BobA must NOT be handed over to a bot; DaveB SHOULD be
+    await delay(220);
+
+    const finalStateA = await server.store.get(roomCodeA);
+    expect(finalStateA?.phase).toBe('game_over');
+    expect(finalStateA?.players[bobAId]?.isBot).toBe(false);
+    expect(
+      finalStateA?.events.some((ev) => ev.type === 'timeout_enforced' && ev.playerId === bobAId),
+    ).toBe(false);
+
+    const finalStateB = await server.store.get(roomCodeB);
+    expect(finalStateB?.phase).toBe('awaiting_roll');
+    expect(finalStateB?.players[daveBId]?.isBot).toBe(true);
+    expect(server.roomManager.getPendingTimerCounts(roomCodeB).disconnectTimers).toBe(0);
+  });
 });
