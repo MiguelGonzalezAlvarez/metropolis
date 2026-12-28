@@ -1,0 +1,324 @@
+import { readFileSync } from 'node:fs';
+import pg from 'pg';
+
+const { Pool } = pg;
+
+export interface GuestUserRecord {
+  userId: string;
+  displayName: string;
+  provider: 'guest';
+  tokenHash?: string;
+}
+
+export interface MatchPlayerRecord {
+  playerId: string;
+  displayName: string;
+  isBot: boolean;
+  finalBalance: number;
+  finalNetWorth: number;
+  isBankrupt: boolean;
+  bankruptOrder: number | null;
+  placement: number;
+}
+
+export interface MatchResultRecord {
+  matchId: string;
+  roomCode: string;
+  winnerId: string | null;
+  winReason: 'last_standing' | 'max_rounds' | null;
+  rounds: number;
+  turns: number;
+  fastMode: boolean;
+  startedAt: number;
+  endedAt: number;
+  players: MatchPlayerRecord[];
+}
+
+export interface HistoryRepository {
+  readonly kind: 'memory' | 'postgres';
+  upsertGuestUser(user: GuestUserRecord): Promise<void>;
+  recordMatchResult(match: MatchResultRecord): Promise<void>;
+  getRecentMatches(limit?: number): Promise<MatchResultRecord[]>;
+  close(): Promise<void>;
+}
+
+const FALLBACK_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL,
+  provider TEXT NOT NULL DEFAULT 'guest',
+  token_hash TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS matches (
+  id TEXT PRIMARY KEY,
+  room_code TEXT NOT NULL,
+  winner_id TEXT,
+  win_reason TEXT,
+  rounds INTEGER NOT NULL,
+  turns INTEGER NOT NULL,
+  fast_mode BOOLEAN NOT NULL DEFAULT FALSE,
+  started_at TIMESTAMPTZ NOT NULL,
+  ended_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS match_players (
+  match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  player_id TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  is_bot BOOLEAN NOT NULL DEFAULT FALSE,
+  final_balance INTEGER NOT NULL,
+  final_net_worth INTEGER NOT NULL,
+  is_bankrupt BOOLEAN NOT NULL DEFAULT FALSE,
+  bankrupt_order INTEGER,
+  placement INTEGER NOT NULL,
+  PRIMARY KEY (match_id, player_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_matches_ended_at ON matches (ended_at DESC);
+CREATE INDEX IF NOT EXISTS idx_matches_room_code ON matches (room_code);
+CREATE INDEX IF NOT EXISTS idx_match_players_player_id ON match_players (player_id);
+`;
+
+function loadSchemaSql(): string {
+  try {
+    return readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
+  } catch {
+    return FALLBACK_SCHEMA_SQL;
+  }
+}
+
+/**
+ * Zero-infra in-memory repository used when DATABASE_URL is not configured.
+ */
+export class InMemoryHistoryRepository implements HistoryRepository {
+  readonly kind = 'memory' as const;
+  private readonly users = new Map<string, GuestUserRecord>();
+  private readonly matches: MatchResultRecord[] = [];
+  private readonly maxStored = 200;
+
+  async upsertGuestUser(user: GuestUserRecord): Promise<void> {
+    this.users.set(user.userId, { ...user });
+  }
+
+  async recordMatchResult(match: MatchResultRecord): Promise<void> {
+    const existingIdx = this.matches.findIndex((m) => m.matchId === match.matchId);
+    const copy = structuredClone(match);
+    if (existingIdx >= 0) {
+      this.matches[existingIdx] = copy;
+    } else {
+      this.matches.unshift(copy);
+      if (this.matches.length > this.maxStored) {
+        this.matches.length = this.maxStored;
+      }
+    }
+  }
+
+  async getRecentMatches(limit = 20): Promise<MatchResultRecord[]> {
+    const safeLimit = Math.max(1, Math.min(100, limit));
+    return this.matches.slice(0, safeLimit).map((m) => structuredClone(m));
+  }
+
+  async close(): Promise<void> {
+    this.users.clear();
+    this.matches.length = 0;
+  }
+}
+
+/**
+ * PostgreSQL repository with graceful automatic schema initialization.
+ */
+export class PostgresHistoryRepository implements HistoryRepository {
+  readonly kind = 'postgres' as const;
+  private readonly pool: pg.Pool;
+  private initPromise: Promise<void> | null = null;
+
+  constructor(databaseUrl: string) {
+    this.pool = new Pool({ connectionString: databaseUrl });
+  }
+
+  private async ensureInitialized(): Promise<void> {
+    if (!this.initPromise) {
+      const sql = loadSchemaSql();
+      this.initPromise = this.pool
+        .query(sql)
+        .then(() => undefined)
+        .catch((err) => {
+          this.initPromise = null;
+          throw err;
+        });
+    }
+    await this.initPromise;
+  }
+
+  async upsertGuestUser(user: GuestUserRecord): Promise<void> {
+    await this.ensureInitialized();
+    await this.pool.query(
+      `
+      INSERT INTO users (id, display_name, provider, token_hash, updated_at)
+      VALUES ($1, $2, $3, $4, NOW())
+      ON CONFLICT (id) DO UPDATE SET
+        display_name = EXCLUDED.display_name,
+        token_hash = COALESCE(EXCLUDED.token_hash, users.token_hash),
+        updated_at = NOW()
+      `,
+      [user.userId, user.displayName, user.provider, user.tokenHash ?? null],
+    );
+  }
+
+  async recordMatchResult(match: MatchResultRecord): Promise<void> {
+    await this.ensureInitialized();
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `
+        INSERT INTO matches (id, room_code, winner_id, win_reason, rounds, turns, fast_mode, started_at, ended_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, to_timestamp($8 / 1000.0), to_timestamp($9 / 1000.0))
+        ON CONFLICT (id) DO UPDATE SET
+          winner_id = EXCLUDED.winner_id,
+          win_reason = EXCLUDED.win_reason,
+          rounds = EXCLUDED.rounds,
+          turns = EXCLUDED.turns,
+          ended_at = EXCLUDED.ended_at
+        `,
+        [
+          match.matchId,
+          match.roomCode,
+          match.winnerId,
+          match.winReason,
+          match.rounds,
+          match.turns,
+          match.fastMode,
+          match.startedAt,
+          match.endedAt,
+        ],
+      );
+
+      for (const p of match.players) {
+        await client.query(
+          `
+          INSERT INTO match_players (
+            match_id, player_id, display_name, is_bot, final_balance,
+            final_net_worth, is_bankrupt, bankrupt_order, placement
+          )
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+          ON CONFLICT (match_id, player_id) DO UPDATE SET
+            final_balance = EXCLUDED.final_balance,
+            final_net_worth = EXCLUDED.final_net_worth,
+            is_bankrupt = EXCLUDED.is_bankrupt,
+            bankrupt_order = EXCLUDED.bankrupt_order,
+            placement = EXCLUDED.placement
+          `,
+          [
+            match.matchId,
+            p.playerId,
+            p.displayName,
+            p.isBot,
+            p.finalBalance,
+            p.finalNetWorth,
+            p.isBankrupt,
+            p.bankruptOrder,
+            p.placement,
+          ],
+        );
+      }
+
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async getRecentMatches(limit = 20): Promise<MatchResultRecord[]> {
+    await this.ensureInitialized();
+    const safeLimit = Math.max(1, Math.min(100, limit));
+    const matchesRes = await this.pool.query(
+      `
+      SELECT
+        id,
+        room_code,
+        winner_id,
+        win_reason,
+        rounds,
+        turns,
+        fast_mode,
+        EXTRACT(EPOCH FROM started_at) * 1000 AS started_at_ms,
+        EXTRACT(EPOCH FROM ended_at) * 1000 AS ended_at_ms
+      FROM matches
+      ORDER BY ended_at DESC
+      LIMIT $1
+      `,
+      [safeLimit],
+    );
+
+    if (matchesRes.rows.length === 0) return [];
+
+    const matchIds = matchesRes.rows.map((r) => String(r.id));
+    const playersRes = await this.pool.query(
+      `
+      SELECT
+        match_id,
+        player_id,
+        display_name,
+        is_bot,
+        final_balance,
+        final_net_worth,
+        is_bankrupt,
+        bankrupt_order,
+        placement
+      FROM match_players
+      WHERE match_id = ANY($1::text[])
+      ORDER BY placement ASC
+      `,
+      [matchIds],
+    );
+
+    const playersByMatch = new Map<string, MatchPlayerRecord[]>();
+    for (const row of playersRes.rows) {
+      const mId = String(row.match_id);
+      const list = playersByMatch.get(mId) ?? [];
+      list.push({
+        playerId: String(row.player_id),
+        displayName: String(row.display_name),
+        isBot: Boolean(row.is_bot),
+        finalBalance: Number(row.final_balance),
+        finalNetWorth: Number(row.final_net_worth),
+        isBankrupt: Boolean(row.is_bankrupt),
+        bankruptOrder: row.bankrupt_order === null ? null : Number(row.bankrupt_order),
+        placement: Number(row.placement),
+      });
+      playersByMatch.set(mId, list);
+    }
+
+    return matchesRes.rows.map((row) => ({
+      matchId: String(row.id),
+      roomCode: String(row.room_code),
+      winnerId: row.winner_id ? String(row.winner_id) : null,
+      winReason: (row.win_reason as 'last_standing' | 'max_rounds' | null) ?? null,
+      rounds: Number(row.rounds),
+      turns: Number(row.turns),
+      fastMode: Boolean(row.fast_mode),
+      startedAt: Math.round(Number(row.started_at_ms)),
+      endedAt: Math.round(Number(row.ended_at_ms)),
+      players: playersByMatch.get(String(row.id)) ?? [],
+    }));
+  }
+
+  async close(): Promise<void> {
+    await this.pool.end();
+  }
+}
+
+export function createHistoryRepository(databaseUrl?: string): HistoryRepository {
+  if (databaseUrl) {
+    return new PostgresHistoryRepository(databaseUrl);
+  }
+  return new InMemoryHistoryRepository();
+}

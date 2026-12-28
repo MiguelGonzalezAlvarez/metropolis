@@ -1,0 +1,942 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import {
+  DEFAULT_ROOM_CONFIG,
+  FAST_ROOM_CONFIG,
+  MAX_PLAYERS,
+  MIN_PLAYERS,
+  PLAYER_COLORS,
+  PLAYER_TOKENS,
+  type GameAction,
+  type GameErrorCode,
+  type GameEvent,
+  type GameState,
+  type QuickEmote,
+  type RoomConfig,
+  type RoomSummary,
+  type SocketServerEvents,
+} from '@metropolis/shared';
+import {
+  applyAction,
+  calculateNetWorth,
+  chooseBotAction,
+  createGameState,
+  forceTurnTimeout,
+  getActivePlayer,
+  type RngFn,
+} from '@metropolis/engine';
+import type { Server as SocketIOServer } from 'socket.io';
+import type { GameStore } from '../store/gameStore.js';
+import type { HistoryRepository, MatchPlayerRecord } from '../store/historyRepo.js';
+
+const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const BOT_NAMES = [
+  'Atlas Bot',
+  'Nova Bot',
+  'Vektor Bot',
+  'Orion Bot',
+  'Lumen Bot',
+  'Sigma Bot',
+];
+
+interface RoomSessionMeta {
+  hostPlayerId: string;
+  sessionTokens: Map<string, string>; // playerId -> sessionToken
+  recordedMatch: boolean;
+}
+
+interface RateLimitBucket {
+  timestamps: number[];
+}
+
+export interface RoomManagerOptions {
+  store: GameStore;
+  history: HistoryRepository;
+  reconnectGraceMs: number;
+  botStepDelayMs: number;
+  timerTickMs: number;
+  actionRateLimitWindowMs: number;
+  actionRateLimitMax: number;
+  rng?: RngFn;
+}
+
+export type ManagerResult<T> =
+  | { ok: true; data: T }
+  | {
+      ok: false;
+      error: GameErrorCode | 'ROOM_NOT_FOUND' | 'ROOM_FULL' | 'UNAUTHORIZED';
+      message: string;
+    };
+
+export class RoomManager {
+  private readonly store: GameStore;
+  private readonly history: HistoryRepository;
+  private readonly reconnectGraceMs: number;
+  private readonly botStepDelayMs: number;
+  private readonly timerTickMs: number;
+  private readonly actionRateLimitWindowMs: number;
+  private readonly actionRateLimitMax: number;
+  private readonly rng: RngFn;
+
+  private io: SocketIOServer<Record<string, never>, SocketServerEvents> | null = null;
+  private readonly meta = new Map<string, RoomSessionMeta>();
+  private readonly disconnectTimers = new Map<string, NodeJS.Timeout>(); // `${roomCode}:${playerId}`
+  private readonly botTimers = new Map<string, NodeJS.Timeout>(); // roomCode
+  private readonly rateLimits = new Map<string, RateLimitBucket>(); // socketId
+  private tickInterval: NodeJS.Timeout | null = null;
+
+  constructor(options: RoomManagerOptions) {
+    this.store = options.store;
+    this.history = options.history;
+    this.reconnectGraceMs = options.reconnectGraceMs;
+    this.botStepDelayMs = options.botStepDelayMs;
+    this.timerTickMs = options.timerTickMs;
+    this.actionRateLimitWindowMs = options.actionRateLimitWindowMs;
+    this.actionRateLimitMax = options.actionRateLimitMax;
+    this.rng = options.rng ?? Math.random;
+  }
+
+  attachIO(io: SocketIOServer<any, SocketServerEvents>): void {
+    this.io = io;
+    if (!this.tickInterval) {
+      this.tickInterval = setInterval(() => {
+        void this.tickTimers();
+      }, this.timerTickMs);
+      this.tickInterval.unref();
+    }
+  }
+
+  async getActiveRoomCount(): Promise<number> {
+    const codes = await this.store.listRoomCodes();
+    return codes.length;
+  }
+
+  async getRoomSummary(roomCode: string): Promise<RoomSummary | null> {
+    const normalized = roomCode.trim().toUpperCase();
+    const state = await this.store.get(normalized);
+    if (!state) return null;
+    const roomMeta = this.meta.get(normalized);
+    const hostPlayerId = roomMeta?.hostPlayerId ?? state.playerOrder[0] ?? '';
+    return this.buildSummary(state, hostPlayerId);
+  }
+
+  private buildSummary(state: GameState, hostPlayerId: string): RoomSummary {
+    return {
+      roomId: state.roomId,
+      roomCode: state.roomCode,
+      hostPlayerId,
+      phase: state.phase,
+      playerCount: state.playerOrder.length,
+      maxPlayers: state.config.maxPlayers,
+      fastMode: state.config.fastMode,
+      round: state.round,
+      createdAt: state.createdAt,
+    };
+  }
+
+  private generateRoomCode(existing: Set<string>): string {
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const bytes = randomBytes(6);
+      let code = '';
+      for (let i = 0; i < 6; i += 1) {
+        code += ROOM_CODE_ALPHABET[bytes[i]! % ROOM_CODE_ALPHABET.length];
+      }
+      if (!existing.has(code)) return code;
+    }
+    return randomBytes(3).toString('hex').toUpperCase();
+  }
+
+  private buildRoomConfig(override?: Partial<RoomConfig>): RoomConfig {
+    const base = override?.fastMode ? FAST_ROOM_CONFIG : DEFAULT_ROOM_CONFIG;
+    const maxPlayers = Math.max(
+      MIN_PLAYERS,
+      Math.min(MAX_PLAYERS, override?.maxPlayers ?? base.maxPlayers),
+    );
+    return {
+      ...base,
+      ...override,
+      maxPlayers,
+      reconnectGraceMs: override?.reconnectGraceMs ?? this.reconnectGraceMs,
+    };
+  }
+
+  private disconnectKey(roomCode: string, playerId: string): string {
+    return `${roomCode.toUpperCase()}:${playerId}`;
+  }
+
+  private clearDisconnectTimer(roomCode: string, playerId: string): void {
+    const key = this.disconnectKey(roomCode, playerId);
+    const timer = this.disconnectTimers.get(key);
+    if (timer) {
+      clearTimeout(timer);
+      this.disconnectTimers.delete(key);
+    }
+  }
+
+  private clearBotTimer(roomCode: string): void {
+    const normalized = roomCode.toUpperCase();
+    const timer = this.botTimers.get(normalized);
+    if (timer) {
+      clearTimeout(timer);
+      this.botTimers.delete(normalized);
+    }
+  }
+
+  private checkRateLimit(socketId: string): boolean {
+    const now = Date.now();
+    const bucket = this.rateLimits.get(socketId) ?? { timestamps: [] };
+    bucket.timestamps = bucket.timestamps.filter(
+      (t) => now - t < this.actionRateLimitWindowMs,
+    );
+    if (bucket.timestamps.length >= this.actionRateLimitMax) {
+      this.rateLimits.set(socketId, bucket);
+      return false;
+    }
+    bucket.timestamps.push(now);
+    this.rateLimits.set(socketId, bucket);
+    return true;
+  }
+
+  clearSocketRateLimit(socketId: string): void {
+    this.rateLimits.delete(socketId);
+  }
+
+  private getOrCreateMeta(roomCode: string, fallbackHostId: string): RoomSessionMeta {
+    const normalized = roomCode.toUpperCase();
+    let roomMeta = this.meta.get(normalized);
+    if (!roomMeta) {
+      roomMeta = {
+        hostPlayerId: fallbackHostId,
+        sessionTokens: new Map(),
+        recordedMatch: false,
+      };
+      this.meta.set(normalized, roomMeta);
+    }
+    return roomMeta;
+  }
+
+  private emitRoomUpdated(state: GameState): void {
+    if (!this.io) return;
+    const roomMeta = this.meta.get(state.roomCode);
+    const hostPlayerId = roomMeta?.hostPlayerId ?? state.playerOrder[0] ?? '';
+    this.io.to(state.roomCode).emit('room:updated', {
+      summary: this.buildSummary(state, hostPlayerId),
+      state,
+    });
+  }
+
+  private emitGameState(state: GameState, events: GameEvent[]): void {
+    if (!this.io) return;
+    this.io.to(state.roomCode).emit('game:state', { state, events });
+  }
+
+  async createRoom(payload: {
+    playerName: string;
+    config?: Partial<RoomConfig>;
+    token?: string;
+    color?: string;
+  }): Promise<
+    ManagerResult<{
+      roomId: string;
+      roomCode: string;
+      playerId: string;
+      sessionToken: string;
+      state: GameState;
+    }>
+  > {
+    const existing = new Set(await this.store.listRoomCodes());
+    const roomCode = this.generateRoomCode(existing);
+    const roomId = `room_${randomUUID()}`;
+    const playerId = `p_${randomUUID().slice(0, 8)}`;
+    const sessionToken = randomBytes(24).toString('hex');
+    const cleanName = payload.playerName.trim().slice(0, 24) || 'Jugador';
+    const config = this.buildRoomConfig(payload.config);
+
+    const state = createGameState({
+      roomId,
+      roomCode,
+      players: [
+        {
+          id: playerId,
+          name: cleanName,
+          color: payload.color ?? PLAYER_COLORS[0],
+          token: payload.token ?? PLAYER_TOKENS[0],
+          isBot: false,
+          isConnected: true,
+        },
+      ],
+      config,
+      startInLobby: true,
+    });
+
+    const roomMeta = this.getOrCreateMeta(roomCode, playerId);
+    roomMeta.hostPlayerId = playerId;
+    roomMeta.sessionTokens.set(playerId, sessionToken);
+    roomMeta.recordedMatch = false;
+
+    await this.store.set(roomCode, state);
+    this.emitRoomUpdated(state);
+
+    return {
+      ok: true,
+      data: { roomId, roomCode, playerId, sessionToken, state },
+    };
+  }
+
+  async joinRoom(payload: {
+    roomCode: string;
+    playerName: string;
+    sessionToken?: string;
+    token?: string;
+    color?: string;
+  }): Promise<
+    ManagerResult<{
+      roomId: string;
+      roomCode: string;
+      playerId: string;
+      sessionToken: string;
+      state: GameState;
+    }>
+  > {
+    const roomCode = payload.roomCode.trim().toUpperCase();
+    const state = await this.store.get(roomCode);
+    if (!state) {
+      return {
+        ok: false,
+        error: 'ROOM_NOT_FOUND',
+        message: `No existe la sala ${roomCode}.`,
+      };
+    }
+
+    const roomMeta = this.getOrCreateMeta(roomCode, state.playerOrder[0] ?? '');
+
+    // If caller provides an existing sessionToken, treat as seamless reconnect
+    if (payload.sessionToken) {
+      for (const [existingPlayerId, storedToken] of roomMeta.sessionTokens.entries()) {
+        if (storedToken === payload.sessionToken && state.players[existingPlayerId]) {
+          const rec = await this.reconnectPlayer({
+            roomCode,
+            playerId: existingPlayerId,
+            sessionToken: payload.sessionToken,
+          });
+          if (!rec.ok) return rec;
+          return {
+            ok: true,
+            data: {
+              roomId: rec.data.state.roomId,
+              roomCode,
+              playerId: existingPlayerId,
+              sessionToken: payload.sessionToken,
+              state: rec.data.state,
+            },
+          };
+        }
+      }
+    }
+
+    if (state.phase !== 'lobby') {
+      return {
+        ok: false,
+        error: 'INVALID_PHASE',
+        message: 'La partida ya está en curso.',
+      };
+    }
+
+    if (state.playerOrder.length >= state.config.maxPlayers) {
+      return {
+        ok: false,
+        error: 'ROOM_FULL',
+        message: 'La sala está llena.',
+      };
+    }
+
+    const idx = state.playerOrder.length;
+    const playerId = `p_${randomUUID().slice(0, 8)}`;
+    const sessionToken = randomBytes(24).toString('hex');
+    const cleanName = payload.playerName.trim().slice(0, 24) || `Jugador ${idx + 1}`;
+    const usedColors = new Set(Object.values(state.players).map((p) => p.color));
+    const usedTokens = new Set(Object.values(state.players).map((p) => p.token));
+
+    const color =
+      payload.color && !usedColors.has(payload.color)
+        ? payload.color
+        : (PLAYER_COLORS.find((c) => !usedColors.has(c)) ?? PLAYER_COLORS[idx % PLAYER_COLORS.length]!);
+    const token =
+      payload.token && !usedTokens.has(payload.token)
+        ? payload.token
+        : (PLAYER_TOKENS.find((t) => !usedTokens.has(t)) ?? PLAYER_TOKENS[idx % PLAYER_TOKENS.length]!);
+
+    const now = Date.now();
+    state.playerOrder.push(playerId);
+    state.players[playerId] = {
+      id: playerId,
+      name: cleanName,
+      color,
+      token,
+      isBot: false,
+      isConnected: true,
+      disconnectedAt: null,
+      balance: state.config.startingBalance,
+      position: 0,
+      inAudit: false,
+      auditTurns: 0,
+      auditPasses: 0,
+      consecutiveDoubles: 0,
+      isBankrupt: false,
+      bankruptOrder: null,
+      joinedAt: now,
+    };
+    state.version += 1;
+    state.updatedAt = now;
+
+    roomMeta.sessionTokens.set(playerId, sessionToken);
+    await this.store.set(roomCode, state);
+    this.emitRoomUpdated(state);
+
+    return {
+      ok: true,
+      data: {
+        roomId: state.roomId,
+        roomCode,
+        playerId,
+        sessionToken,
+        state,
+      },
+    };
+  }
+
+  async addBot(
+    roomCode: string,
+    actorPlayerId: string,
+    customName?: string,
+  ): Promise<ManagerResult<{ botId: string; state: GameState }>> {
+    const normalized = roomCode.trim().toUpperCase();
+    const state = await this.store.get(normalized);
+    if (!state) {
+      return { ok: false, error: 'ROOM_NOT_FOUND', message: 'Sala no encontrada.' };
+    }
+
+    const roomMeta = this.getOrCreateMeta(normalized, state.playerOrder[0] ?? '');
+    if (roomMeta.hostPlayerId !== actorPlayerId) {
+      return { ok: false, error: 'UNAUTHORIZED', message: 'Solo el anfitrión puede añadir bots.' };
+    }
+    if (state.phase !== 'lobby') {
+      return { ok: false, error: 'INVALID_PHASE', message: 'Solo se pueden añadir bots en el lobby.' };
+    }
+    if (state.playerOrder.length >= state.config.maxPlayers) {
+      return { ok: false, error: 'ROOM_FULL', message: 'La sala está llena.' };
+    }
+
+    const idx = state.playerOrder.length;
+    const botId = `bot_${randomUUID().slice(0, 6)}`;
+    const usedColors = new Set(Object.values(state.players).map((p) => p.color));
+    const usedTokens = new Set(Object.values(state.players).map((p) => p.token));
+    const color =
+      PLAYER_COLORS.find((c) => !usedColors.has(c)) ?? PLAYER_COLORS[idx % PLAYER_COLORS.length]!;
+    const token =
+      PLAYER_TOKENS.find((t) => !usedTokens.has(t)) ?? PLAYER_TOKENS[idx % PLAYER_TOKENS.length]!;
+    const name =
+      customName?.trim().slice(0, 24) ||
+      BOT_NAMES[Object.values(state.players).filter((p) => p.isBot).length % BOT_NAMES.length]!;
+
+    const now = Date.now();
+    state.playerOrder.push(botId);
+    state.players[botId] = {
+      id: botId,
+      name,
+      color,
+      token,
+      isBot: true,
+      isConnected: true,
+      disconnectedAt: null,
+      balance: state.config.startingBalance,
+      position: 0,
+      inAudit: false,
+      auditTurns: 0,
+      auditPasses: 0,
+      consecutiveDoubles: 0,
+      isBankrupt: false,
+      bankruptOrder: null,
+      joinedAt: now,
+    };
+    state.version += 1;
+    state.updatedAt = now;
+
+    await this.store.set(normalized, state);
+    this.emitRoomUpdated(state);
+
+    return { ok: true, data: { botId, state } };
+  }
+
+  async kickPlayer(
+    roomCode: string,
+    actorPlayerId: string,
+    targetPlayerId: string,
+  ): Promise<ManagerResult<{ kicked: true; state: GameState }>> {
+    const normalized = roomCode.trim().toUpperCase();
+    const state = await this.store.get(normalized);
+    if (!state) {
+      return { ok: false, error: 'ROOM_NOT_FOUND', message: 'Sala no encontrada.' };
+    }
+    const roomMeta = this.getOrCreateMeta(normalized, state.playerOrder[0] ?? '');
+    if (roomMeta.hostPlayerId !== actorPlayerId) {
+      return { ok: false, error: 'UNAUTHORIZED', message: 'Solo el anfitrión puede expulsar jugadores.' };
+    }
+    if (state.phase !== 'lobby') {
+      return { ok: false, error: 'INVALID_PHASE', message: 'Solo puedes expulsar jugadores en el lobby.' };
+    }
+    if (targetPlayerId === actorPlayerId || !state.players[targetPlayerId]) {
+      return { ok: false, error: 'INVALID_ACTION', message: 'Jugador objetivo inválido.' };
+    }
+
+    state.playerOrder = state.playerOrder.filter((id) => id !== targetPlayerId);
+    delete state.players[targetPlayerId];
+    roomMeta.sessionTokens.delete(targetPlayerId);
+    state.version += 1;
+    state.updatedAt = Date.now();
+
+    await this.store.set(normalized, state);
+    this.emitRoomUpdated(state);
+
+    return { ok: true, data: { kicked: true, state } };
+  }
+
+  async leaveRoom(
+    roomCode: string,
+    playerId: string,
+  ): Promise<ManagerResult<{ left: true }>> {
+    const normalized = roomCode.trim().toUpperCase();
+    const state = await this.store.get(normalized);
+    if (!state) {
+      return { ok: true, data: { left: true } };
+    }
+
+    const roomMeta = this.getOrCreateMeta(normalized, state.playerOrder[0] ?? '');
+
+    if (state.phase === 'lobby') {
+      state.playerOrder = state.playerOrder.filter((id) => id !== playerId);
+      delete state.players[playerId];
+      roomMeta.sessionTokens.delete(playerId);
+
+      const remainingHumans = state.playerOrder.filter((id) => !state.players[id]?.isBot);
+      if (state.playerOrder.length === 0 || remainingHumans.length === 0) {
+        this.clearBotTimer(normalized);
+        await this.store.delete(normalized);
+        this.meta.delete(normalized);
+        return { ok: true, data: { left: true } };
+      }
+
+      if (roomMeta.hostPlayerId === playerId) {
+        roomMeta.hostPlayerId = remainingHumans[0] ?? state.playerOrder[0]!;
+      }
+
+      state.version += 1;
+      state.updatedAt = Date.now();
+      await this.store.set(normalized, state);
+      this.emitRoomUpdated(state);
+      return { ok: true, data: { left: true } };
+    }
+
+    // Active game: treat explicit leave as disconnect starting grace window
+    await this.handleDisconnect(normalized, playerId);
+    return { ok: true, data: { left: true } };
+  }
+
+  async startGame(
+    roomCode: string,
+    actorPlayerId: string,
+  ): Promise<ManagerResult<{ state: GameState }>> {
+    const normalized = roomCode.trim().toUpperCase();
+    const state = await this.store.get(normalized);
+    if (!state) {
+      return { ok: false, error: 'ROOM_NOT_FOUND', message: 'Sala no encontrada.' };
+    }
+    const roomMeta = this.getOrCreateMeta(normalized, state.playerOrder[0] ?? '');
+    if (roomMeta.hostPlayerId !== actorPlayerId) {
+      return { ok: false, error: 'UNAUTHORIZED', message: 'Solo el anfitrión puede iniciar la partida.' };
+    }
+    if (state.phase !== 'lobby') {
+      return { ok: false, error: 'INVALID_PHASE', message: 'La partida ya ha comenzado.' };
+    }
+    if (state.playerOrder.length < MIN_PLAYERS) {
+      return {
+        ok: false,
+        error: 'INVALID_ACTION',
+        message: `Se necesitan al menos ${MIN_PLAYERS} jugadores para iniciar.`,
+      };
+    }
+
+    const now = Date.now();
+    state.phase = 'awaiting_roll';
+    state.activePlayerIndex = 0;
+    state.round = 1;
+    state.turnNumber = 1;
+    state.turnStartedAt = now;
+    state.turnDeadlineAt = now + state.config.turnTimeoutMs;
+    state.version += 1;
+    state.updatedAt = now;
+
+    const startEvent: GameEvent = {
+      id: `ev_${state.version}_1_1`,
+      type: 'game_started',
+      message: `Partida iniciada en la sala ${state.roomCode}.`,
+      turnNumber: 1,
+      timestamp: now,
+    };
+    state.events.push(startEvent);
+
+    await this.store.set(normalized, state);
+    this.emitRoomUpdated(state);
+    this.emitGameState(state, [startEvent]);
+    this.scheduleBotIfNeeded(state);
+
+    return { ok: true, data: { state } };
+  }
+
+  async executeAction(
+    socketId: string,
+    roomCode: string,
+    playerId: string,
+    action: GameAction,
+  ): Promise<ManagerResult<{ state: GameState; events: GameEvent[] }>> {
+    if (!this.checkRateLimit(socketId)) {
+      return {
+        ok: false,
+        error: 'RATE_LIMITED',
+        message: 'Demasiadas acciones en poco tiempo. Espera un momento.',
+      };
+    }
+
+    const normalized = roomCode.trim().toUpperCase();
+    const state = await this.store.get(normalized);
+    if (!state) {
+      return { ok: false, error: 'ROOM_NOT_FOUND', message: 'Sala no encontrada.' };
+    }
+
+    const result = applyAction(state, playerId, action, {
+      rng: this.rng,
+      now: Date.now(),
+    });
+
+    if (!result.ok) {
+      return {
+        ok: false,
+        error: result.error,
+        message: result.message,
+      };
+    }
+
+    await this.persistAndBroadcast(result.state, result.events);
+    return {
+      ok: true,
+      data: { state: result.state, events: result.events },
+    };
+  }
+
+  async sendEmote(
+    roomCode: string,
+    playerId: string,
+    emote: QuickEmote,
+  ): Promise<void> {
+    const normalized = roomCode.trim().toUpperCase();
+    const state = await this.store.get(normalized);
+    if (!state) return;
+    const player = state.players[playerId];
+    if (!player) return;
+
+    this.io?.to(normalized).emit('game:emote', {
+      playerId,
+      playerName: player.name,
+      emote,
+      timestamp: Date.now(),
+    });
+  }
+
+  async reconnectPlayer(payload: {
+    roomCode: string;
+    playerId: string;
+    sessionToken: string;
+  }): Promise<ManagerResult<{ state: GameState }>> {
+    const normalized = payload.roomCode.trim().toUpperCase();
+    const state = await this.store.get(normalized);
+    if (!state) {
+      return { ok: false, error: 'ROOM_NOT_FOUND', message: 'Sala no encontrada.' };
+    }
+
+    const roomMeta = this.meta.get(normalized);
+    const expectedToken = roomMeta?.sessionTokens.get(payload.playerId);
+    if (!expectedToken || expectedToken !== payload.sessionToken) {
+      return { ok: false, error: 'UNAUTHORIZED', message: 'Token de sesión inválido.' };
+    }
+
+    const player = state.players[payload.playerId];
+    if (!player) {
+      return { ok: false, error: 'UNAUTHORIZED', message: 'Jugador no encontrado en la sala.' };
+    }
+
+    this.clearDisconnectTimer(normalized, payload.playerId);
+    player.isConnected = true;
+    player.disconnectedAt = null;
+    player.isBot = false;
+    state.version += 1;
+    state.updatedAt = Date.now();
+
+    await this.store.set(normalized, state);
+    this.emitRoomUpdated(state);
+    this.emitGameState(state, []);
+
+    return { ok: true, data: { state } };
+  }
+
+  async handleDisconnect(roomCode: string, playerId: string): Promise<void> {
+    const normalized = roomCode.trim().toUpperCase();
+    const state = await this.store.get(normalized);
+    if (!state) return;
+    const player = state.players[playerId];
+    if (!player) return;
+
+    if (state.phase === 'lobby' || state.phase === 'game_over') {
+      player.isConnected = false;
+      player.disconnectedAt = Date.now();
+      state.version += 1;
+      state.updatedAt = Date.now();
+      await this.store.set(normalized, state);
+      this.emitRoomUpdated(state);
+      return;
+    }
+
+    const now = Date.now();
+    player.isConnected = false;
+    player.disconnectedAt = now;
+    state.version += 1;
+    state.updatedAt = now;
+    await this.store.set(normalized, state);
+    this.emitRoomUpdated(state);
+
+    // Start reconnect grace window timer; on expiry hand control to AI bot
+    this.clearDisconnectTimer(normalized, playerId);
+    const graceMs = state.config.reconnectGraceMs ?? this.reconnectGraceMs;
+    const timer = setTimeout(() => {
+      void this.triggerBotTakeover(normalized, playerId);
+    }, graceMs);
+    timer.unref();
+    this.disconnectTimers.set(this.disconnectKey(normalized, playerId), timer);
+  }
+
+  private async triggerBotTakeover(roomCode: string, playerId: string): Promise<void> {
+    this.disconnectTimers.delete(this.disconnectKey(roomCode, playerId));
+    const state = await this.store.get(roomCode);
+    if (!state || state.phase === 'game_over' || state.phase === 'lobby') return;
+    const player = state.players[playerId];
+    if (!player || player.isConnected) return;
+
+    const now = Date.now();
+    player.isBot = true;
+    state.version += 1;
+    state.updatedAt = now;
+
+    const ev: GameEvent = {
+      id: `ev_${state.version}_${state.turnNumber}_bot`,
+      type: 'timeout_enforced',
+      playerId,
+      message: `${player.name} no reconectó a tiempo; el bot de Metrópolis toma el control.`,
+      turnNumber: state.turnNumber,
+      timestamp: now,
+    };
+    state.events.push(ev);
+
+    await this.persistAndBroadcast(state, [ev]);
+  }
+
+  private async persistAndBroadcast(state: GameState, events: GameEvent[]): Promise<void> {
+    await this.store.set(state.roomCode, state);
+    this.emitRoomUpdated(state);
+    this.emitGameState(state, events);
+
+    if (state.phase === 'game_over') {
+      this.clearBotTimer(state.roomCode);
+      await this.recordMatchIfNeeded(state);
+      return;
+    }
+
+    this.scheduleBotIfNeeded(state);
+  }
+
+  private async recordMatchIfNeeded(state: GameState): Promise<void> {
+    const roomMeta = this.getOrCreateMeta(state.roomCode, state.playerOrder[0] ?? '');
+    if (roomMeta.recordedMatch) return;
+    roomMeta.recordedMatch = true;
+
+    const rankings = state.playerOrder
+      .map((id) => {
+        const p = state.players[id]!;
+        return {
+          player: p,
+          netWorth: calculateNetWorth(state, id),
+        };
+      })
+      .sort((a, b) => {
+        if (a.player.id === state.winnerId) return -1;
+        if (b.player.id === state.winnerId) return 1;
+        if (a.player.isBankrupt !== b.player.isBankrupt) {
+          return a.player.isBankrupt ? 1 : -1;
+        }
+        if (a.player.isBankrupt && b.player.isBankrupt) {
+          return (b.player.bankruptOrder ?? 0) - (a.player.bankruptOrder ?? 0);
+        }
+        return b.netWorth - a.netWorth;
+      });
+
+    const players: MatchPlayerRecord[] = rankings.map((entry, idx) => ({
+      playerId: entry.player.id,
+      displayName: entry.player.name,
+      isBot: entry.player.isBot,
+      finalBalance: entry.player.balance,
+      finalNetWorth: entry.netWorth,
+      isBankrupt: entry.player.isBankrupt,
+      bankruptOrder: entry.player.bankruptOrder,
+      placement: idx + 1,
+    }));
+
+    try {
+      await this.history.recordMatchResult({
+        matchId: state.roomId,
+        roomCode: state.roomCode,
+        winnerId: state.winnerId,
+        winReason: state.winReason,
+        rounds: state.round,
+        turns: state.turnNumber,
+        fastMode: state.config.fastMode,
+        startedAt: state.createdAt,
+        endedAt: Date.now(),
+        players,
+      });
+    } catch {
+      roomMeta.recordedMatch = false;
+    }
+  }
+
+  private findEligibleBot(state: GameState): string | null {
+    if (state.phase === 'lobby' || state.phase === 'game_over') return null;
+
+    if (state.phase === 'auction' && state.auction) {
+      for (const pid of state.playerOrder) {
+        const p = state.players[pid];
+        if (!p || !p.isBot || p.isBankrupt) continue;
+        if (state.auction.passedPlayerIds.includes(pid)) continue;
+        if (state.auction.highestBidderId === pid) continue;
+        return pid;
+      }
+      return null;
+    }
+
+    if (state.phase === 'resolving_debt' && state.pendingDebt) {
+      const debtor = state.players[state.pendingDebt.playerId];
+      return debtor?.isBot && !debtor.isBankrupt ? debtor.id : null;
+    }
+
+    const active = getActivePlayer(state);
+    if (active?.isBot && !active.isBankrupt) {
+      return active.id;
+    }
+    return null;
+  }
+
+  private scheduleBotIfNeeded(state: GameState): void {
+    this.clearBotTimer(state.roomCode);
+    const botId = this.findEligibleBot(state);
+    if (!botId) return;
+
+    const timer = setTimeout(() => {
+      void this.runBotStep(state.roomCode, botId);
+    }, this.botStepDelayMs);
+    timer.unref();
+    this.botTimers.set(state.roomCode, timer);
+  }
+
+  private async runBotStep(roomCode: string, botId: string): Promise<void> {
+    this.botTimers.delete(roomCode);
+    const state = await this.store.get(roomCode);
+    if (!state || state.phase === 'game_over' || state.phase === 'lobby') return;
+
+    const action = chooseBotAction(state, botId, this.rng);
+    if (!action) {
+      this.scheduleBotIfNeeded(state);
+      return;
+    }
+
+    const result = applyAction(state, botId, action, {
+      rng: this.rng,
+      now: Date.now(),
+    });
+    if (!result.ok) {
+      return;
+    }
+
+    await this.persistAndBroadcast(result.state, result.events);
+  }
+
+  private async tickTimers(): Promise<void> {
+    const now = Date.now();
+    const roomCodes = await this.store.listRoomCodes();
+
+    for (const code of roomCodes) {
+      const state = await this.store.get(code);
+      if (!state || state.phase === 'lobby' || state.phase === 'game_over') continue;
+
+      if (state.phase === 'auction' && state.auction) {
+        const remainingMs = Math.max(0, state.auction.expiresAt - now);
+        this.io?.to(code).emit('game:timer', {
+          phase: state.phase,
+          deadlineAt: state.auction.expiresAt,
+          remainingMs,
+        });
+
+        if (now >= state.auction.expiresAt) {
+          const active = getActivePlayer(state);
+          if (active) {
+            const res = applyAction(state, active.id, { type: 'RESOLVE_AUCTION' }, {
+              rng: this.rng,
+              now,
+            });
+            if (res.ok) {
+              await this.persistAndBroadcast(res.state, res.events);
+            }
+          }
+        }
+        continue;
+      }
+
+      if (state.turnDeadlineAt !== null) {
+        const remainingMs = Math.max(0, state.turnDeadlineAt - now);
+        this.io?.to(code).emit('game:timer', {
+          phase: state.phase,
+          deadlineAt: state.turnDeadlineAt,
+          remainingMs,
+        });
+
+        if (now >= state.turnDeadlineAt) {
+          const res = forceTurnTimeout(state, now, this.rng);
+          if (res.ok) {
+            await this.persistAndBroadcast(res.state, res.events);
+          }
+        }
+      }
+    }
+  }
+
+  close(): void {
+    if (this.tickInterval) {
+      clearInterval(this.tickInterval);
+      this.tickInterval = null;
+    }
+    for (const timer of this.disconnectTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.disconnectTimers.clear();
+    for (const timer of this.botTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.botTimers.clear();
+    this.rateLimits.clear();
+  }
+}

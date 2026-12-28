@@ -1,0 +1,28 @@
+{
+  "name": "metropolis",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Metrópolis — Multiplatform civic economy board game (PWA + Android Capacitor) with authoritative server and AI Software Factory workflow",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev:server": "npm run dev --workspace=@metropolis/server",
+    "dev:web": "npm run dev --workspace=@metropolis/web",
+    "build": "npm run build --workspace=@metropolis/shared && npm run build --workspace=@metropolis/engine && npm run build --workspace=@metropolis/server && npm run build --workspace=@metropolis/web",
+    "build:shared": "npm run build --workspace=@metropolis/shared",
+    "build:engine": "npm run build --workspace=@metropolis/engine",
+    "build:server": "npm run build --workspace=@metropolis/server",
+    "build:web": "npm run build --workspace=@metropolis/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "ip-guard": "node scripts/ip-guard.mjs",
+    "factory:check": "bash scripts/factory-check.sh --strict",
+    "cap:sync": "npm run build:web && npx --workspace=@metropolis/web cap sync android"
+  }
+}

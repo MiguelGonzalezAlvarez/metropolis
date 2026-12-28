@@ -1,0 +1,75 @@
+# Local development infrastructure for Metrópolis.
+# Start data services only (recommended for local dev):
+#   docker compose up -d redis postgres
+#
+# When REDIS_URL and DATABASE_URL are omitted, @metropolis/server falls back
+# automatically to safe in-memory repositories.
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: metropolis-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: metropolis-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-metropolis}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-metropolis}
+      POSTGRES_DB: ${POSTGRES_DB:-metropolis}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-metropolis} -d $${POSTGRES_DB:-metropolis}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # Optional full-stack profiles (uncomment once Dockerfiles are added):
+  # server:
+  #   profiles: ["full"]
+  #   build:
+  #     context: .
+  #     dockerfile: apps/server/Dockerfile
+  #   depends_on:
+  #     redis:
+  #       condition: service_healthy
+  #     postgres:
+  #       condition: service_healthy
+  #   environment:
+  #     PORT: 3001
+  #     REDIS_URL: redis://redis:6379
+  #     DATABASE_URL: postgresql://metropolis:metropolis@postgres:5432/metropolis
+  #     CORS_ORIGIN: http://localhost:5173
+  #   ports:
+  #     - "3001:3001"
+  #
+  # web:
+  #   profiles: ["full"]
+  #   build:
+  #     context: .
+  #     dockerfile: apps/web/Dockerfile
+  #   depends_on:
+  #     - server
+  #   environment:
+  #     VITE_SERVER_URL: http://localhost:3001
+  #   ports:
+  #     - "5173:5173"
+
+volumes:
+  redis_data:
+  postgres_data:

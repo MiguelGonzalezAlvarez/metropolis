@@ -1,0 +1,32 @@
+# Metrópolis — Factory Work Board
+
+## Intake
+- `[P1]` Use `crypto.timingSafeEqual` for session token comparison in `apps/server/src/rooms/roomManager.ts` (from Stage 5A review)
+- `[P1]` Persist `RoomSessionMeta` (`sessionTokens`, `hostPlayerId`) to Redis so reconnect tokens survive server restarts (from Stage 5A review)
+- `[P2]` Clear room-scoped `disconnectTimers` when transitioning to `game_over` (from Stage 5A review)
+- `[P2]` Pin `CORS_ORIGIN` to explicit allowlist in production when `credentials: true` (from Stage 5A review)
+- `[P2]` Remove empty `if` branch in `apps/web/src/components/BoardCanvas.tsx` `handlePointerDown` and align verdict wording in `.github/PULL_REQUEST_TEMPLATE.md` (from Stage 5A/5B reviews)
+- `[P2]` Matchmaking público con sistema de ELO / Ranking (Phase 2)
+- `[P2]` Modo torneo con eliminación y reglas avanzadas de eventos globales cada X rondas (Phase 2)
+- `[P2]` Modo asíncrono con turnos de 24h y notificaciones Push (Phase 2)
+- `[P2]` Sistema de repetición de partidas (Replays) desde log de eventos (Phase 2)
+- `[P3]` Tienda cosmética (skins de tablero, fichas, dados) y poderes asimétricos por personaje (Phase 3)
+- `[P3]` Chat de voz/texto completo con moderación y sistema de amigos (Phase 3)
+
+## Triage
+*(empty)*
+
+## Planning
+*(empty)*
+
+## Building
+*(empty)*
+
+## Review
+*(empty)*
+
+## Done
+- `[P0]` **MVP Foundation** — Monorepo, 32-tile legal-safe shared domain, deterministic authoritative engine + AI bots, realtime Socket.IO server (Redis/PG adapters + fallbacks), responsive React/Canvas PWA client (`336 KB` dist), Capacitor Android wrapper, Docker Compose, CI, and strict verification harness. Run log: [2026-12-28-mvp-foundation.md](runs/2026-12-28-mvp-foundation.md) (`5A: APPROVED`, `5B: MERGE_APPROVED`)
+
+## Rejected
+*(none yet)*
