@@ -25,7 +25,7 @@ import {
   type RngFn,
 } from '@metropolis/engine';
 import type { Server as SocketIOServer } from 'socket.io';
-import type { GameStore } from '../store/gameStore.js';
+import type { GameStore, RoomSessionMeta } from '../store/gameStore.js';
 import type { HistoryRepository, MatchPlayerRecord } from '../store/historyRepo.js';
 
 /**
@@ -57,12 +57,6 @@ const BOT_NAMES = [
   'Lumen Bot',
   'Sigma Bot',
 ];
-
-interface RoomSessionMeta {
-  hostPlayerId: string;
-  sessionTokens: Map<string, string>; // playerId -> sessionToken
-  recordedMatch: boolean;
-}
 
 interface RateLimitBucket {
   timestamps: number[];
@@ -134,7 +128,7 @@ export class RoomManager {
     const normalized = roomCode.trim().toUpperCase();
     const state = await this.store.get(normalized);
     if (!state) return null;
-    const roomMeta = this.meta.get(normalized);
+    const roomMeta = await this.loadMeta(normalized);
     const hostPlayerId = roomMeta?.hostPlayerId ?? state.playerOrder[0] ?? '';
     return this.buildSummary(state, hostPlayerId);
   }
@@ -220,18 +214,35 @@ export class RoomManager {
     this.rateLimits.delete(socketId);
   }
 
-  private getOrCreateMeta(roomCode: string, fallbackHostId: string): RoomSessionMeta {
-    const normalized = roomCode.toUpperCase();
-    let roomMeta = this.meta.get(normalized);
-    if (!roomMeta) {
-      roomMeta = {
-        hostPlayerId: fallbackHostId,
-        sessionTokens: new Map(),
-        recordedMatch: false,
-      };
-      this.meta.set(normalized, roomMeta);
+  private async loadMeta(roomCode: string): Promise<RoomSessionMeta | null> {
+    const normalized = roomCode.trim().toUpperCase();
+    const cached = this.meta.get(normalized);
+    if (cached) return cached;
+
+    const persisted = await this.store.getMeta(normalized);
+    if (persisted) {
+      this.meta.set(normalized, persisted);
+      return persisted;
     }
-    return roomMeta;
+    return null;
+  }
+
+  private async getOrCreateMeta(
+    roomCode: string,
+    fallbackHostId: string,
+  ): Promise<RoomSessionMeta> {
+    const normalized = roomCode.trim().toUpperCase();
+    const existing = await this.loadMeta(normalized);
+    if (existing) return existing;
+
+    const created: RoomSessionMeta = {
+      hostPlayerId: fallbackHostId,
+      sessionTokens: {},
+      recordedMatch: false,
+    };
+    this.meta.set(normalized, created);
+    await this.store.setMeta(normalized, created);
+    return created;
   }
 
   private emitRoomUpdated(state: GameState): void {
@@ -288,12 +299,17 @@ export class RoomManager {
       startInLobby: true,
     });
 
-    const roomMeta = this.getOrCreateMeta(roomCode, playerId);
-    roomMeta.hostPlayerId = playerId;
-    roomMeta.sessionTokens.set(playerId, sessionToken);
-    roomMeta.recordedMatch = false;
+    const roomMeta: RoomSessionMeta = {
+      hostPlayerId: playerId,
+      sessionTokens: { [playerId]: sessionToken },
+      recordedMatch: false,
+    };
+    this.meta.set(roomCode, roomMeta);
 
-    await this.store.set(roomCode, state);
+    await Promise.all([
+      this.store.set(roomCode, state),
+      this.store.setMeta(roomCode, roomMeta),
+    ]);
     this.emitRoomUpdated(state);
 
     return {
@@ -327,11 +343,11 @@ export class RoomManager {
       };
     }
 
-    const roomMeta = this.getOrCreateMeta(roomCode, state.playerOrder[0] ?? '');
+    const roomMeta = await this.getOrCreateMeta(roomCode, state.playerOrder[0] ?? '');
 
     // If caller provides an existing sessionToken, treat as seamless reconnect
     if (payload.sessionToken) {
-      for (const [existingPlayerId, storedToken] of roomMeta.sessionTokens.entries()) {
+      for (const [existingPlayerId, storedToken] of Object.entries(roomMeta.sessionTokens)) {
         if (safeTokenCompare(storedToken, payload.sessionToken) && state.players[existingPlayerId]) {
           const rec = await this.reconnectPlayer({
             roomCode,
@@ -408,8 +424,11 @@ export class RoomManager {
     state.version += 1;
     state.updatedAt = now;
 
-    roomMeta.sessionTokens.set(playerId, sessionToken);
-    await this.store.set(roomCode, state);
+    roomMeta.sessionTokens[playerId] = sessionToken;
+    await Promise.all([
+      this.store.set(roomCode, state),
+      this.store.setMeta(roomCode, roomMeta),
+    ]);
     this.emitRoomUpdated(state);
 
     return {
@@ -435,7 +454,7 @@ export class RoomManager {
       return { ok: false, error: 'ROOM_NOT_FOUND', message: 'Sala no encontrada.' };
     }
 
-    const roomMeta = this.getOrCreateMeta(normalized, state.playerOrder[0] ?? '');
+    const roomMeta = await this.getOrCreateMeta(normalized, state.playerOrder[0] ?? '');
     if (roomMeta.hostPlayerId !== actorPlayerId) {
       return { ok: false, error: 'UNAUTHORIZED', message: 'Solo el anfitrión puede añadir bots.' };
     }
@@ -497,7 +516,7 @@ export class RoomManager {
     if (!state) {
       return { ok: false, error: 'ROOM_NOT_FOUND', message: 'Sala no encontrada.' };
     }
-    const roomMeta = this.getOrCreateMeta(normalized, state.playerOrder[0] ?? '');
+    const roomMeta = await this.getOrCreateMeta(normalized, state.playerOrder[0] ?? '');
     if (roomMeta.hostPlayerId !== actorPlayerId) {
       return { ok: false, error: 'UNAUTHORIZED', message: 'Solo el anfitrión puede expulsar jugadores.' };
     }
@@ -510,11 +529,14 @@ export class RoomManager {
 
     state.playerOrder = state.playerOrder.filter((id) => id !== targetPlayerId);
     delete state.players[targetPlayerId];
-    roomMeta.sessionTokens.delete(targetPlayerId);
+    delete roomMeta.sessionTokens[targetPlayerId];
     state.version += 1;
     state.updatedAt = Date.now();
 
-    await this.store.set(normalized, state);
+    await Promise.all([
+      this.store.set(normalized, state),
+      this.store.setMeta(normalized, roomMeta),
+    ]);
     this.emitRoomUpdated(state);
 
     return { ok: true, data: { kicked: true, state } };
@@ -530,12 +552,12 @@ export class RoomManager {
       return { ok: true, data: { left: true } };
     }
 
-    const roomMeta = this.getOrCreateMeta(normalized, state.playerOrder[0] ?? '');
+    const roomMeta = await this.getOrCreateMeta(normalized, state.playerOrder[0] ?? '');
 
     if (state.phase === 'lobby') {
       state.playerOrder = state.playerOrder.filter((id) => id !== playerId);
       delete state.players[playerId];
-      roomMeta.sessionTokens.delete(playerId);
+      delete roomMeta.sessionTokens[playerId];
 
       const remainingHumans = state.playerOrder.filter((id) => !state.players[id]?.isBot);
       if (state.playerOrder.length === 0 || remainingHumans.length === 0) {
@@ -551,7 +573,10 @@ export class RoomManager {
 
       state.version += 1;
       state.updatedAt = Date.now();
-      await this.store.set(normalized, state);
+      await Promise.all([
+        this.store.set(normalized, state),
+        this.store.setMeta(normalized, roomMeta),
+      ]);
       this.emitRoomUpdated(state);
       return { ok: true, data: { left: true } };
     }
@@ -570,7 +595,7 @@ export class RoomManager {
     if (!state) {
       return { ok: false, error: 'ROOM_NOT_FOUND', message: 'Sala no encontrada.' };
     }
-    const roomMeta = this.getOrCreateMeta(normalized, state.playerOrder[0] ?? '');
+    const roomMeta = await this.getOrCreateMeta(normalized, state.playerOrder[0] ?? '');
     if (roomMeta.hostPlayerId !== actorPlayerId) {
       return { ok: false, error: 'UNAUTHORIZED', message: 'Solo el anfitrión puede iniciar la partida.' };
     }
@@ -682,8 +707,8 @@ export class RoomManager {
       return { ok: false, error: 'ROOM_NOT_FOUND', message: 'Sala no encontrada.' };
     }
 
-    const roomMeta = this.meta.get(normalized);
-    const expectedToken = roomMeta?.sessionTokens.get(payload.playerId);
+    const roomMeta = await this.loadMeta(normalized);
+    const expectedToken = roomMeta?.sessionTokens[payload.playerId];
     if (!expectedToken || !safeTokenCompare(expectedToken, payload.sessionToken)) {
       return { ok: false, error: 'UNAUTHORIZED', message: 'Token de sesión inválido.' };
     }
@@ -713,6 +738,8 @@ export class RoomManager {
     if (!state) return;
     const player = state.players[playerId];
     if (!player) return;
+
+    await this.loadMeta(normalized);
 
     if (state.phase === 'lobby' || state.phase === 'game_over') {
       player.isConnected = false;
@@ -768,7 +795,10 @@ export class RoomManager {
   }
 
   private async persistAndBroadcast(state: GameState, events: GameEvent[]): Promise<void> {
-    await this.store.set(state.roomCode, state);
+    await Promise.all([
+      this.store.set(state.roomCode, state),
+      this.loadMeta(state.roomCode),
+    ]);
     this.emitRoomUpdated(state);
     this.emitGameState(state, events);
 
@@ -782,9 +812,10 @@ export class RoomManager {
   }
 
   private async recordMatchIfNeeded(state: GameState): Promise<void> {
-    const roomMeta = this.getOrCreateMeta(state.roomCode, state.playerOrder[0] ?? '');
+    const roomMeta = await this.getOrCreateMeta(state.roomCode, state.playerOrder[0] ?? '');
     if (roomMeta.recordedMatch) return;
     roomMeta.recordedMatch = true;
+    await this.store.setMeta(state.roomCode, roomMeta);
 
     const rankings = state.playerOrder
       .map((id) => {
@@ -832,6 +863,7 @@ export class RoomManager {
       });
     } catch {
       roomMeta.recordedMatch = false;
+      await this.store.setMeta(state.roomCode, roomMeta).catch(() => {});
     }
   }
 
