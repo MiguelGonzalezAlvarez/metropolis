@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   DEFAULT_ROOM_CONFIG,
   FAST_ROOM_CONFIG,
@@ -27,6 +27,26 @@ import {
 import type { Server as SocketIOServer } from 'socket.io';
 import type { GameStore } from '../store/gameStore.js';
 import type { HistoryRepository, MatchPlayerRecord } from '../store/historyRepo.js';
+
+/**
+ * Constant-time comparison for session tokens to prevent timing analysis attacks.
+ * Returns true if both tokens are strings and byte-for-byte identical.
+ */
+export function safeTokenCompare(
+  a: string | undefined | null,
+  b: string | undefined | null,
+): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string') {
+    return false;
+  }
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) {
+    timingSafeEqual(bufA, bufA);
+    return false;
+  }
+  return timingSafeEqual(bufA, bufB);
+}
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const BOT_NAMES = [
@@ -312,7 +332,7 @@ export class RoomManager {
     // If caller provides an existing sessionToken, treat as seamless reconnect
     if (payload.sessionToken) {
       for (const [existingPlayerId, storedToken] of roomMeta.sessionTokens.entries()) {
-        if (storedToken === payload.sessionToken && state.players[existingPlayerId]) {
+        if (safeTokenCompare(storedToken, payload.sessionToken) && state.players[existingPlayerId]) {
           const rec = await this.reconnectPlayer({
             roomCode,
             playerId: existingPlayerId,
@@ -664,7 +684,7 @@ export class RoomManager {
 
     const roomMeta = this.meta.get(normalized);
     const expectedToken = roomMeta?.sessionTokens.get(payload.playerId);
-    if (!expectedToken || expectedToken !== payload.sessionToken) {
+    if (!expectedToken || !safeTokenCompare(expectedToken, payload.sessionToken)) {
       return { ok: false, error: 'UNAUTHORIZED', message: 'Token de sesión inválido.' };
     }
 

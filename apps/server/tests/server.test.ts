@@ -11,6 +11,7 @@ import {
   createMetropolisServer,
   type MetropolisServerInstance,
 } from '../src/app.js';
+import { safeTokenCompare } from '../src/rooms/roomManager.js';
 
 type ClientSocket = Socket<SocketServerEvents, SocketClientEvents>;
 
@@ -332,12 +333,47 @@ describe('@metropolis/server integration', () => {
     expect(recAck.data.state.players[playerId]?.isConnected).toBe(true);
     expect(recAck.data.state.players[playerId]?.isBot).toBe(false);
 
-    // 2. Disconnect again and let the short grace window expire -> bot takeover
+    // 2. Attempt unauthorized reconnect with mismatched length token
+    const wrongLenAck = await emitWithAck<{ state: GameState }>(
+      reconnected,
+      'game:reconnect',
+      { roomCode, playerId, sessionToken: 'wrong-len' },
+    );
+    expect(wrongLenAck.ok).toBe(false);
+    if (!wrongLenAck.ok) {
+      expect(wrongLenAck.error).toBe('UNAUTHORIZED');
+    }
+
+    // 3. Attempt unauthorized reconnect with mismatched token of identical length
+    const wrongTokenAck = await emitWithAck<{ state: GameState }>(
+      reconnected,
+      'game:reconnect',
+      { roomCode, playerId, sessionToken: 'f'.repeat(sessionToken.length) },
+    );
+    expect(wrongTokenAck.ok).toBe(false);
+    if (!wrongTokenAck.ok) {
+      expect(wrongTokenAck.error).toBe('UNAUTHORIZED');
+    }
+
+    // 4. Disconnect again and let the short grace window expire -> bot takeover
     reconnected.disconnect();
     await delay(220);
 
     const afterExpiry = await server.store.get(roomCode);
     expect(afterExpiry?.players[playerId]?.isConnected).toBe(false);
     expect(afterExpiry?.players[playerId]?.isBot).toBe(true);
+  });
+
+  it('safely compares session tokens with constant-time equality', () => {
+    const valid = 'a1b2c3d4e5f67890abcdef1234567890';
+    expect(safeTokenCompare(valid, valid)).toBe(true);
+    expect(safeTokenCompare(valid, 'a1b2c3d4e5f67890abcdef1234567891')).toBe(false);
+    expect(safeTokenCompare(valid, 'short')).toBe(false);
+    expect(safeTokenCompare(valid, valid + 'x')).toBe(false);
+    expect(safeTokenCompare('', '')).toBe(true);
+    expect(safeTokenCompare('', 'a')).toBe(false);
+    expect(safeTokenCompare(undefined, valid)).toBe(false);
+    expect(safeTokenCompare(valid, null as any)).toBe(false);
+    expect(safeTokenCompare(null as any, null as any)).toBe(false);
   });
 });

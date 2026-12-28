@@ -1,7 +1,6 @@
 # Metrópolis — Factory Work Board
 
 ## Intake
-- `[P1]` Use `crypto.timingSafeEqual` for session token comparison in `apps/server/src/rooms/roomManager.ts` (from Stage 5A review)
 - `[P1]` Persist `RoomSessionMeta` (`sessionTokens`, `hostPlayerId`) to Redis so reconnect tokens survive server restarts (from Stage 5A review)
 - `[P2]` Clear room-scoped `disconnectTimers` when transitioning to `game_over` (from Stage 5A review)
 - `[P2]` Pin `CORS_ORIGIN` to explicit allowlist in production when `credentials: true` (from Stage 5A review)
@@ -23,7 +22,7 @@
 *(empty)*
 
 ## Review
-*(empty)*
+- `[P1]` #1 Use `crypto.timingSafeEqual` for session token comparison (`apps/server/src/rooms/roomManager.ts`)
 
 ## Done
 - `[P0]` **MVP Foundation** — Monorepo, 32-tile legal-safe shared domain, deterministic authoritative engine + AI bots, realtime Socket.IO server (Redis/PG adapters + fallbacks), responsive React/Canvas PWA client (`336 KB` dist), Capacitor Android wrapper, Docker Compose, CI, and strict verification harness. Run log: [2026-12-28-mvp-foundation.md](runs/2026-12-28-mvp-foundation.md) (`5A: APPROVED`, `5B: MERGE_APPROVED`)
