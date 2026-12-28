@@ -22,9 +22,10 @@
 *(empty)*
 
 ## Review
-- `[P1]` #1 Use `crypto.timingSafeEqual` for session token comparison (`apps/server/src/rooms/roomManager.ts`)
+*(empty)*
 
 ## Done
+- `[P1]` #1 **Use crypto.timingSafeEqual for session token comparison** — Hardens session token authentication against side-channel timing analysis attacks in `RoomManager`. Run log: [2026-12-28-issue-1-timing-safe-token.md](runs/2026-12-28-issue-1-timing-safe-token.md) (PR [#12](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/12), `5A: APPROVED`, `5B: MERGE_APPROVED`)
 - `[P0]` **MVP Foundation** — Monorepo, 32-tile legal-safe shared domain, deterministic authoritative engine + AI bots, realtime Socket.IO server (Redis/PG adapters + fallbacks), responsive React/Canvas PWA client (`336 KB` dist), Capacitor Android wrapper, Docker Compose, CI, and strict verification harness. Run log: [2026-12-28-mvp-foundation.md](runs/2026-12-28-mvp-foundation.md) (`5A: APPROVED`, `5B: MERGE_APPROVED`)
 
 ## Rejected
