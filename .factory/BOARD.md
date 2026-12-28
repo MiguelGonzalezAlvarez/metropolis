@@ -1,7 +1,6 @@
 # Metrópolis — Factory Work Board
 
 ## Intake
-- `[P1]` Persist `RoomSessionMeta` (`sessionTokens`, `hostPlayerId`) to Redis so reconnect tokens survive server restarts (from Stage 5A review)
 - `[P2]` Clear room-scoped `disconnectTimers` when transitioning to `game_over` (from Stage 5A review)
 - `[P2]` Pin `CORS_ORIGIN` to explicit allowlist in production when `credentials: true` (from Stage 5A review)
 - `[P2]` Remove empty `if` branch in `apps/web/src/components/BoardCanvas.tsx` `handlePointerDown` and align verdict wording in `.github/PULL_REQUEST_TEMPLATE.md` (from Stage 5A/5B reviews)
@@ -22,7 +21,7 @@
 *(empty)*
 
 ## Review
-*(empty)*
+- `[P1]` #2 **Persist `RoomSessionMeta` (`sessionTokens`, `hostPlayerId`) to Redis** — Run log: [2026-12-28-issue-2-persist-room-session-meta.md](runs/2026-12-28-issue-2-persist-room-session-meta.md)
 
 ## Done
 - `[P1]` #1 **Use crypto.timingSafeEqual for session token comparison** — Hardens session token authentication against side-channel timing analysis attacks in `RoomManager`. Run log: [2026-12-28-issue-1-timing-safe-token.md](runs/2026-12-28-issue-1-timing-safe-token.md) (PR [#12](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/12), `5A: APPROVED`, `5B: MERGE_APPROVED`)

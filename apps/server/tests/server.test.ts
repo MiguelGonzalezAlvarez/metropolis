@@ -7,11 +7,19 @@ import type {
   SocketClientEvents,
   SocketServerEvents,
 } from '@metropolis/shared';
+import { createGameState } from '@metropolis/engine';
 import {
   createMetropolisServer,
   type MetropolisServerInstance,
 } from '../src/app.js';
 import { safeTokenCompare } from '../src/rooms/roomManager.js';
+import {
+  InMemoryGameStore,
+  RedisGameStore,
+  ROOM_TTL_SECONDS,
+  type GameStore,
+  type RoomSessionMeta,
+} from '../src/store/gameStore.js';
 
 type ClientSocket = Socket<SocketServerEvents, SocketClientEvents>;
 
@@ -63,6 +71,7 @@ describe('@metropolis/server integration', () => {
     reconnectGraceMs?: number;
     botStepDelayMs?: number;
     timerTickMs?: number;
+    store?: GameStore;
   }): Promise<{ server: MetropolisServerInstance; baseUrl: string }> {
     const server = createMetropolisServer(
       {
@@ -77,6 +86,7 @@ describe('@metropolis/server integration', () => {
       {
         // Deterministic dice: 1 + 2 = 3 (or 0 => 1)
         rng: () => 0.1,
+        store: overrides?.store,
       },
     );
 
@@ -375,5 +385,259 @@ describe('@metropolis/server integration', () => {
     expect(safeTokenCompare(undefined, valid)).toBe(false);
     expect(safeTokenCompare(valid, null as any)).toBe(false);
     expect(safeTokenCompare(null as any, null as any)).toBe(false);
+  });
+
+  it('persists, isolates, and deletes RoomSessionMeta in InMemoryGameStore', async () => {
+    const store = new InMemoryGameStore();
+    const state = createGameState({
+      roomId: 'room_meta_1',
+      roomCode: 'META01',
+      players: [{ id: 'p1', name: 'Alice', isBot: false, isConnected: true }],
+      startInLobby: true,
+    });
+    const meta: RoomSessionMeta = {
+      hostPlayerId: 'p1',
+      sessionTokens: { p1: 'tok_alice_123' },
+      recordedMatch: false,
+    };
+
+    await store.set('meta01', state);
+    await store.setMeta('meta01', meta);
+
+    const loaded = await store.getMeta('META01');
+    expect(loaded).toEqual(meta);
+
+    // Mutating returned object must not mutate stored copy
+    loaded!.sessionTokens.p1 = 'tampered';
+    const reloaded = await store.getMeta('META01');
+    expect(reloaded?.sessionTokens.p1).toBe('tok_alice_123');
+    expect(await store.listRoomCodes()).toEqual(['META01']);
+
+    await store.delete('META01');
+    expect(await store.get('META01')).toBeNull();
+    expect(await store.getMeta('META01')).toBeNull();
+    await store.close();
+  });
+
+  it('persists RoomSessionMeta in RedisGameStore with matching 24h TTL and key isolation', async () => {
+    const entries = new Map<string, { value: string; ttl: number }>();
+    const expiredCalls: Array<{ key: string; ttl: number }> = [];
+    const deletedCalls: string[][] = [];
+
+    const mockRedis = {
+      async get(key: string): Promise<string | null> {
+        return entries.get(key)?.value ?? null;
+      },
+      async set(key: string, value: string, _mode: 'EX', ttl: number): Promise<'OK'> {
+        entries.set(key, { value, ttl });
+        return 'OK';
+      },
+      async expire(key: string, ttl: number): Promise<number> {
+        expiredCalls.push({ key, ttl });
+        const entry = entries.get(key);
+        if (!entry) return 0;
+        entry.ttl = ttl;
+        return 1;
+      },
+      async del(...keys: string[]): Promise<number> {
+        deletedCalls.push(keys);
+        let removed = 0;
+        for (const k of keys) {
+          if (entries.delete(k)) removed += 1;
+        }
+        return removed;
+      },
+      async scan(
+        _cursor: string,
+        _matchToken: 'MATCH',
+        pattern: string,
+      ): Promise<[string, string[]]> {
+        const prefix = pattern.endsWith('*') ? pattern.slice(0, -1) : pattern;
+        const keys = Array.from(entries.keys()).filter((k) => k.startsWith(prefix));
+        return ['0', keys];
+      },
+      async quit(): Promise<'OK'> {
+        return 'OK';
+      },
+    };
+
+    const store = new RedisGameStore(
+      'redis://127.0.0.1:6379',
+      mockRedis as unknown as ConstructorParameters<typeof RedisGameStore>[1],
+    );
+
+    const state = createGameState({
+      roomId: 'room_redis_1',
+      roomCode: 'RDS001',
+      players: [{ id: 'p1', name: 'Alice', isBot: false, isConnected: true }],
+      startInLobby: true,
+    });
+    const meta: RoomSessionMeta = {
+      hostPlayerId: 'p1',
+      sessionTokens: { p1: 'tok_redis_abc' },
+      recordedMatch: false,
+    };
+
+    await store.setMeta('rds001', meta);
+    await store.set('rds001', state);
+
+    expect(entries.get('metropolis:room_meta:RDS001')?.ttl).toBe(ROOM_TTL_SECONDS);
+    expect(entries.get('metropolis:room:RDS001')?.ttl).toBe(ROOM_TTL_SECONDS);
+    expect(expiredCalls).toContainEqual({
+      key: 'metropolis:room_meta:RDS001',
+      ttl: ROOM_TTL_SECONDS,
+    });
+
+    expect(await store.listRoomCodes()).toEqual(['RDS001']);
+    expect(await store.getMeta('RDS001')).toEqual(meta);
+
+    // Corrupted metadata JSON degrades safely to null
+    entries.set('metropolis:room_meta:BAD001', { value: '{broken', ttl: ROOM_TTL_SECONDS });
+    expect(await store.getMeta('BAD001')).toBeNull();
+
+    await store.delete('RDS001');
+    expect(deletedCalls).toContainEqual([
+      'metropolis:room:RDS001',
+      'metropolis:room_meta:RDS001',
+    ]);
+    expect(await store.getMeta('RDS001')).toBeNull();
+    await store.close();
+  });
+
+  it('restores reconnect tokens and host ownership across server restart', async () => {
+    const persistentBacking = new InMemoryGameStore();
+    const sharedStore: GameStore = {
+      kind: persistentBacking.kind,
+      get: (roomCode) => persistentBacking.get(roomCode),
+      set: (roomCode, state, ttl) => persistentBacking.set(roomCode, state, ttl),
+      getMeta: (roomCode) => persistentBacking.getMeta(roomCode),
+      setMeta: (roomCode, meta, ttl) => persistentBacking.setMeta(roomCode, meta, ttl),
+      delete: (roomCode) => persistentBacking.delete(roomCode),
+      listRoomCodes: () => persistentBacking.listRoomCodes(),
+      close: async () => {},
+    };
+
+    // --- Instance 1: Create room, join, start game, then simulate restart ---
+    const { baseUrl: url1 } = await bootServer({ store: sharedStore });
+    const alice1 = await connectClient(url1);
+    const bob1 = await connectClient(url1);
+
+    const createAck = await emitWithAck<{
+      roomCode: string;
+      playerId: string;
+      sessionToken: string;
+      state: GameState;
+    }>(alice1, 'room:create', { playerName: 'Alice' });
+    if (!createAck.ok) throw new Error('room:create failed');
+
+    const { roomCode, playerId: aliceId, sessionToken: aliceToken } = createAck.data;
+
+    const joinAck = await emitWithAck<{
+      playerId: string;
+      sessionToken: string;
+      state: GameState;
+    }>(bob1, 'room:join', { roomCode, playerName: 'Bob' });
+    if (!joinAck.ok) throw new Error('room:join failed');
+    const { playerId: bobId, sessionToken: bobToken } = joinAck.data;
+
+    const startAck = await emitWithAck<{ state: GameState }>(alice1, 'room:start');
+    expect(startAck.ok).toBe(true);
+
+    alice1.disconnect();
+    bob1.disconnect();
+    await activeServers.pop()?.close();
+
+    // --- Instance 2: Fresh RoomManager cache reading from same GameStore ---
+    const { baseUrl: url2 } = await bootServer({ store: sharedStore });
+
+    const summaryRes = await fetch(`${url2}/api/rooms/${roomCode}`);
+    expect(summaryRes.status).toBe(200);
+    const summary = await summaryRes.json();
+    expect(summary.hostPlayerId).toBe(aliceId);
+
+    const alice2 = await connectClient(url2);
+    const badReconnect = await emitWithAck<{ state: GameState }>(alice2, 'game:reconnect', {
+      roomCode,
+      playerId: aliceId,
+      sessionToken: 'invalid-token',
+    });
+    expect(badReconnect.ok).toBe(false);
+    if (!badReconnect.ok) {
+      expect(badReconnect.error).toBe('UNAUTHORIZED');
+    }
+
+    const goodReconnect = await emitWithAck<{ state: GameState }>(alice2, 'game:reconnect', {
+      roomCode,
+      playerId: aliceId,
+      sessionToken: aliceToken,
+    });
+    expect(goodReconnect.ok).toBe(true);
+    if (goodReconnect.ok) {
+      expect(goodReconnect.data.state.players[aliceId]?.isConnected).toBe(true);
+    }
+
+    // Seamless reconnect via room:join with existing sessionToken also works after restart
+    const bob2 = await connectClient(url2);
+    const bobRejoin = await emitWithAck<{
+      playerId: string;
+      sessionToken: string;
+      state: GameState;
+    }>(bob2, 'room:join', {
+      roomCode,
+      playerName: 'Bob',
+      sessionToken: bobToken,
+    });
+    expect(bobRejoin.ok).toBe(true);
+    if (bobRejoin.ok) {
+      expect(bobRejoin.data.playerId).toBe(bobId);
+      expect(bobRejoin.data.state.players[bobId]?.isConnected).toBe(true);
+    }
+
+    // Also verify lobby host transfer survives server restart
+    const lobbyHost1 = await connectClient(url2);
+    const lobbyGuest1 = await connectClient(url2);
+    const lobbyCreate = await emitWithAck<{
+      roomCode: string;
+      playerId: string;
+    }>(lobbyHost1, 'room:create', { playerName: 'Host1' });
+    if (!lobbyCreate.ok) throw new Error('lobby create failed');
+    const lobbyCode = lobbyCreate.data.roomCode;
+
+    const lobbyJoin = await emitWithAck<{
+      playerId: string;
+      sessionToken: string;
+    }>(lobbyGuest1, 'room:join', { roomCode: lobbyCode, playerName: 'GuestPromoted' });
+    if (!lobbyJoin.ok) throw new Error('lobby join failed');
+    const promotedHostId = lobbyJoin.data.playerId;
+    const promotedToken = lobbyJoin.data.sessionToken;
+
+    await emitWithAck(lobbyHost1, 'room:leave');
+    lobbyHost1.disconnect();
+    lobbyGuest1.disconnect();
+    alice2.disconnect();
+    bob2.disconnect();
+    await activeServers.pop()?.close();
+
+    // --- Instance 3: Promoted host reconnects and exercises host-only action ---
+    const { baseUrl: url3 } = await bootServer({ store: sharedStore });
+    const lobbyGuest2 = await connectClient(url3);
+    const rejoinPromoted = await emitWithAck<{ playerId: string }>(lobbyGuest2, 'room:join', {
+      roomCode: lobbyCode,
+      playerName: 'GuestPromoted',
+      sessionToken: promotedToken,
+    });
+    expect(rejoinPromoted.ok).toBe(true);
+    if (rejoinPromoted.ok) {
+      expect(rejoinPromoted.data.playerId).toBe(promotedHostId);
+    }
+
+    const addBotAck = await emitWithAck<{ botId: string; state: GameState }>(
+      lobbyGuest2,
+      'room:add_bot',
+      { name: 'PostRestart Bot' },
+    );
+    expect(addBotAck.ok).toBe(true);
+
+    await persistentBacking.close();
   });
 });
