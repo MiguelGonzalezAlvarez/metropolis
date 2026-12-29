@@ -12,6 +12,11 @@ import {
   createMetropolisServer,
   type MetropolisServerInstance,
 } from '../src/app.js';
+import {
+  createCorsOriginPolicy,
+  loadConfig,
+  parseCorsOrigin,
+} from '../src/config.js';
 import { safeTokenCompare } from '../src/rooms/roomManager.js';
 import {
   InMemoryGameStore,
@@ -72,11 +77,14 @@ describe('@metropolis/server integration', () => {
     botStepDelayMs?: number;
     timerTickMs?: number;
     store?: GameStore;
+    corsOrigin?: string | string[];
+    nodeEnv?: string;
   }): Promise<{ server: MetropolisServerInstance; baseUrl: string }> {
     const server = createMetropolisServer(
       {
         port: 0,
-        corsOrigin: '*',
+        nodeEnv: overrides?.nodeEnv,
+        corsOrigin: overrides?.corsOrigin ?? '*',
         reconnectGraceMs: overrides?.reconnectGraceMs ?? 120_000,
         botStepDelayMs: overrides?.botStepDelayMs ?? 1500,
         timerTickMs: overrides?.timerTickMs ?? 5000,
@@ -746,5 +754,163 @@ describe('@metropolis/server integration', () => {
     expect(finalStateB?.phase).toBe('awaiting_roll');
     expect(finalStateB?.players[daveBId]?.isBot).toBe(true);
     expect(server.roomManager.getPendingTimerCounts(roomCodeB).disconnectTimers).toBe(0);
+  });
+
+  it('parses CORS_ORIGIN into an explicit allowlist in production while preserving dev defaults', () => {
+    expect(
+      parseCorsOrigin(
+        'https://play.metropolis.app/, https://admin.metropolis.app , https://play.metropolis.app, *, capacitor://localhost/',
+        'production',
+      ),
+    ).toEqual([
+      'https://play.metropolis.app',
+      'https://admin.metropolis.app',
+      'capacitor://localhost',
+    ]);
+
+    expect(parseCorsOrigin(undefined, 'production')).toEqual([]);
+    expect(parseCorsOrigin('', 'production')).toEqual([]);
+    expect(parseCorsOrigin('*', 'production')).toEqual([]);
+
+    expect(parseCorsOrigin(undefined, 'development')).toBe('*');
+    expect(parseCorsOrigin('*', 'development')).toBe('*');
+    expect(parseCorsOrigin('http://localhost:5173/, http://127.0.0.1:5173', 'development')).toEqual([
+      'http://localhost:5173',
+      'http://127.0.0.1:5173',
+    ]);
+
+    const prodConfig = loadConfig({
+      NODE_ENV: 'production',
+      CORS_ORIGIN: 'https://play.metropolis.app,https://admin.metropolis.app',
+    });
+    expect(prodConfig.nodeEnv).toBe('production');
+    expect(prodConfig.corsOrigin).toEqual([
+      'https://play.metropolis.app',
+      'https://admin.metropolis.app',
+    ]);
+
+    const wildcardInProdPolicy = createCorsOriginPolicy('*', 'production');
+    expect(wildcardInProdPolicy.isProduction).toBe(true);
+    expect(wildcardInProdPolicy.isWildcard).toBe(false);
+    expect(wildcardInProdPolicy.allowedOrigins).toEqual([]);
+    expect(wildcardInProdPolicy.isAllowed('https://evil.example')).toBe(false);
+
+    const capacitorPolicy = createCorsOriginPolicy(['capacitor://localhost'], 'production');
+    expect(capacitorPolicy.isAllowed('capacitor://localhost')).toBe(true);
+    expect(capacitorPolicy.isAllowed('https://evil.example')).toBe(false);
+  });
+
+  it('pins CORS_ORIGIN to explicit allowlist in production across HTTP and Socket.IO without reflecting arbitrary origins', async () => {
+    const { baseUrl } = await bootServer({
+      nodeEnv: 'production',
+      corsOrigin: ['https://play.metropolis.app', 'https://admin.metropolis.app'],
+    });
+
+    // Allowed origin receives explicit ACAO + ACAC
+    const allowedRes = await fetch(`${baseUrl}/health`, {
+      headers: { Origin: 'https://play.metropolis.app' },
+    });
+    expect(allowedRes.status).toBe(200);
+    expect(allowedRes.headers.get('access-control-allow-origin')).toBe(
+      'https://play.metropolis.app',
+    );
+    expect(allowedRes.headers.get('access-control-allow-credentials')).toBe('true');
+
+    // Allowed preflight OPTIONS request
+    const allowedPreflight = await fetch(`${baseUrl}/api/auth/guest`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://admin.metropolis.app',
+        'Access-Control-Request-Method': 'POST',
+      },
+    });
+    expect(allowedPreflight.status).toBe(204);
+    expect(allowedPreflight.headers.get('access-control-allow-origin')).toBe(
+      'https://admin.metropolis.app',
+    );
+    expect(allowedPreflight.headers.get('access-control-allow-credentials')).toBe('true');
+
+    // Rejected origin must NOT be reflected or receive ACAO
+    const rejectedRes = await fetch(`${baseUrl}/health`, {
+      headers: { Origin: 'https://evil.example' },
+    });
+    expect(rejectedRes.status).toBe(200);
+    expect(rejectedRes.headers.get('access-control-allow-origin')).toBeNull();
+
+    const rejectedPreflight = await fetch(`${baseUrl}/api/auth/guest`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://evil.example',
+        'Access-Control-Request-Method': 'POST',
+      },
+    });
+    expect(rejectedPreflight.headers.get('access-control-allow-origin')).toBeNull();
+
+    // Non-browser / health request without Origin header still succeeds
+    const noOriginRes = await fetch(`${baseUrl}/health`);
+    expect(noOriginRes.status).toBe(200);
+    expect(noOriginRes.headers.get('access-control-allow-origin')).toBeNull();
+
+    // Socket.IO allows allowlisted origin
+    const allowedSocket: ClientSocket = createClient(baseUrl, {
+      transports: ['websocket'],
+      forceNew: true,
+      reconnection: false,
+      extraHeaders: { Origin: 'https://play.metropolis.app' },
+    });
+    activeClients.push(allowedSocket);
+    await new Promise<void>((resolve, reject) => {
+      allowedSocket.once('connect', () => resolve());
+      allowedSocket.once('connect_error', reject);
+    });
+    expect(allowedSocket.connected).toBe(true);
+
+    // Socket.IO rejects disallowed origin on both websocket and polling transports
+    for (const transport of ['websocket', 'polling'] as const) {
+      const rejectedSocket: ClientSocket = createClient(baseUrl, {
+        transports: [transport],
+        forceNew: true,
+        reconnection: false,
+        extraHeaders: { Origin: 'https://evil.example' },
+      });
+      activeClients.push(rejectedSocket);
+      const err = await new Promise<Error>((resolve, reject) => {
+        rejectedSocket.once('connect', () =>
+          reject(new Error(`Expected ${transport} connection from disallowed origin to fail`)),
+        );
+        rejectedSocket.once('connect_error', (connectErr) => resolve(connectErr));
+      });
+      expect(err).toBeInstanceOf(Error);
+      rejectedSocket.close();
+    }
+  });
+
+  it('fails closed in production when corsOrigin is wildcard or empty', async () => {
+    const { baseUrl } = await bootServer({
+      nodeEnv: 'production',
+      corsOrigin: '*',
+    });
+
+    const res = await fetch(`${baseUrl}/health`, {
+      headers: { Origin: 'https://arbitrary.example' },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('access-control-allow-origin')).toBeNull();
+
+    const rejectedSocket: ClientSocket = createClient(baseUrl, {
+      transports: ['websocket'],
+      forceNew: true,
+      reconnection: false,
+      extraHeaders: { Origin: 'https://arbitrary.example' },
+    });
+    activeClients.push(rejectedSocket);
+    const err = await new Promise<Error>((resolve, reject) => {
+      rejectedSocket.once('connect', () =>
+        reject(new Error('Expected wildcard production Socket.IO connection to fail')),
+      );
+      rejectedSocket.once('connect_error', (connectErr) => resolve(connectErr));
+    });
+    expect(err).toBeInstanceOf(Error);
+    rejectedSocket.close();
   });
 });

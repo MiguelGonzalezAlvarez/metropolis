@@ -1,13 +1,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server as HttpServer } from 'node:http';
-import cors from 'cors';
+import cors, { type CorsOptions } from 'cors';
 import express, { type Express } from 'express';
 import { Server as SocketIOServer } from 'socket.io';
 import type {
   SocketClientEvents,
   SocketServerEvents,
 } from '@metropolis/shared';
-import type { ServerConfig } from './config.js';
+import { createCorsOriginPolicy, type ServerConfig } from './config.js';
 import { RoomManager } from './rooms/roomManager.js';
 import { createGameStore, type GameStore } from './store/gameStore.js';
 import { createHistoryRepository, type HistoryRepository } from './store/historyRepo.js';
@@ -51,13 +51,25 @@ export function createMetropolisServer(
     rng: options.rng,
   });
 
+  const corsPolicy = createCorsOriginPolicy(config.corsOrigin, config.nodeEnv);
+  const corsOptions: CorsOptions = corsPolicy.isWildcard
+    ? {
+        origin: '*',
+        credentials: true,
+      }
+    : {
+        origin: (requestOrigin, callback) => {
+          if (!requestOrigin || !corsPolicy.isAllowed(requestOrigin)) {
+            callback(null, false);
+            return;
+          }
+          callback(null, true);
+        },
+        credentials: true,
+      };
+
   const app = express();
-  app.use(
-    cors({
-      origin: config.corsOrigin,
-      credentials: true,
-    }),
-  );
+  app.use(cors(corsOptions));
   app.use(express.json());
 
   app.get('/health', async (_req, res) => {
@@ -140,9 +152,22 @@ export function createMetropolisServer(
     Record<string, never>,
     SocketSessionData
   >(httpServer, {
-    cors: {
-      origin: config.corsOrigin,
-      credentials: true,
+    cors: corsOptions,
+    allowRequest: (req, callback) => {
+      if (corsPolicy.isWildcard) {
+        callback(null, true);
+        return;
+      }
+      const requestOrigin = req.headers.origin;
+      if (!requestOrigin) {
+        callback(null, true);
+        return;
+      }
+      if (corsPolicy.isAllowed(requestOrigin)) {
+        callback(null, true);
+        return;
+      }
+      callback('CORS origin not allowed', false);
     },
   });
 
