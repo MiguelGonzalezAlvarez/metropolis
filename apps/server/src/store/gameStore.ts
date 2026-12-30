@@ -8,6 +8,7 @@ const REDIS_META_KEY_PREFIX = 'metropolis:room_meta:';
 export interface RoomSessionMeta {
   hostPlayerId: string;
   sessionTokens: Record<string, string>; // playerId -> sessionToken
+  playerKeys?: Record<string, string>; // playerId -> persistent playerKey
   recordedMatch: boolean;
 }
 
@@ -143,9 +144,30 @@ export class RedisGameStore implements GameStore {
           sessionTokens[playerId] = token;
         }
       }
+      const playerKeys: Record<string, string> = {};
+      if (
+        parsed.playerKeys &&
+        typeof parsed.playerKeys === 'object' &&
+        !Array.isArray(parsed.playerKeys)
+      ) {
+        for (const [playerId, key] of Object.entries(parsed.playerKeys)) {
+          if (
+            typeof key === 'string' &&
+            playerId !== '__proto__' &&
+            playerId !== 'constructor' &&
+            playerId !== 'prototype' &&
+            key !== '__proto__' &&
+            key !== 'constructor' &&
+            key !== 'prototype'
+          ) {
+            playerKeys[playerId] = key;
+          }
+        }
+      }
       return {
         hostPlayerId: parsed.hostPlayerId,
         sessionTokens,
+        playerKeys,
         recordedMatch: Boolean(parsed.recordedMatch),
       };
     } catch {

@@ -8,6 +8,7 @@ import type {
   SocketServerEvents,
 } from '@metropolis/shared';
 import { createCorsOriginPolicy, type ServerConfig } from './config.js';
+import { MatchmakingQueue } from './rooms/matchmaking.js';
 import { RoomManager } from './rooms/roomManager.js';
 import { createGameStore, type GameStore } from './store/gameStore.js';
 import { createHistoryRepository, type HistoryRepository } from './store/historyRepo.js';
@@ -40,6 +41,7 @@ export function createMetropolisServer(
 ): MetropolisServerInstance {
   const store = options.store ?? createGameStore(config.redisUrl);
   const history = options.history ?? createHistoryRepository(config.databaseUrl);
+  const matchmakingQueue = new MatchmakingQueue();
   const roomManager = new RoomManager({
     store,
     history,
@@ -145,6 +147,20 @@ export function createMetropolisServer(
     }
   });
 
+  app.get('/api/leaderboard', async (req, res) => {
+    const rawLimit = Number.parseInt(String(req.query.limit ?? '20'), 10);
+    const limit = Number.isFinite(rawLimit) ? rawLimit : 20;
+    try {
+      const leaderboard = await history.getLeaderboard(limit);
+      res.json({ leaderboard });
+    } catch (err) {
+      res.status(500).json({
+        error: 'LEADERBOARD_ERROR',
+        message: err instanceof Error ? err.message : 'No se pudo obtener el ranking ELO.',
+      });
+    }
+  });
+
   const httpServer = createServer(app);
   const io = new SocketIOServer<
     SocketClientEvents,
@@ -173,9 +189,18 @@ export function createMetropolisServer(
 
   roomManager.attachIO(io);
 
+  const leaveQueueForSocket = (socketId: string): void => {
+    const { removed, notifications } = matchmakingQueue.removeBySocketId(socketId);
+    if (!removed) return;
+    for (const note of notifications) {
+      io.to(note.socketId).emit('matchmaking:status', note.status);
+    }
+  };
+
   io.on('connection', (socket) => {
     socket.on('room:create', async (payload, ack) => {
       try {
+        leaveQueueForSocket(socket.id);
         const result = await roomManager.createRoom(payload);
         if (!result.ok) {
           ack?.(result);
@@ -196,6 +221,7 @@ export function createMetropolisServer(
 
     socket.on('room:join', async (payload, ack) => {
       try {
+        leaveQueueForSocket(socket.id);
         const result = await roomManager.joinRoom(payload);
         if (!result.ok) {
           ack?.(result);
@@ -212,6 +238,68 @@ export function createMetropolisServer(
           message: err instanceof Error ? err.message : 'Error al unirse a la sala.',
         });
       }
+    });
+
+    socket.on('matchmaking:join', async (payload, ack) => {
+      try {
+        if (socket.data.roomCode) {
+          ack?.({
+            ok: false,
+            error: 'INVALID_ACTION',
+            message: 'Sal de tu sala actual antes de buscar partida pública.',
+          });
+          return;
+        }
+
+        const enqueueResult = matchmakingQueue.enqueue({
+          socketId: socket.id,
+          playerName: payload?.playerName ?? 'Jugador',
+          playerKey: payload?.playerKey,
+          targetPlayers: payload?.targetPlayers,
+          token: payload?.token,
+          color: payload?.color,
+        });
+
+        for (const note of enqueueResult.notifications) {
+          io.to(note.socketId).emit('matchmaking:status', note.status);
+        }
+
+        if (!enqueueResult.matched) {
+          ack?.({ ok: true, data: enqueueResult.status });
+          return;
+        }
+
+        const created = await roomManager.createPublicMatchRoom(enqueueResult.matched);
+        for (let idx = 0; idx < enqueueResult.matched.length; idx += 1) {
+          const entry = enqueueResult.matched[idx]!;
+          const playerInfo = created.players[idx]!;
+          const matchedSocket = io.sockets.sockets.get(entry.socketId);
+          if (!matchedSocket) continue;
+          matchedSocket.data.roomCode = created.roomCode;
+          matchedSocket.data.playerId = playerInfo.playerId;
+          await matchedSocket.join(created.roomCode);
+          matchedSocket.emit('matchmaking:matched', {
+            roomId: created.roomId,
+            roomCode: created.roomCode,
+            playerId: playerInfo.playerId,
+            sessionToken: playerInfo.sessionToken,
+            state: created.state,
+          });
+        }
+
+        ack?.({ ok: true, data: enqueueResult.status });
+      } catch (err) {
+        ack?.({
+          ok: false,
+          error: 'INVALID_ACTION',
+          message: err instanceof Error ? err.message : 'Error en matchmaking público.',
+        });
+      }
+    });
+
+    socket.on('matchmaking:leave', (ack) => {
+      leaveQueueForSocket(socket.id);
+      ack?.({ ok: true, data: { left: true } });
     });
 
     socket.on('room:leave', async (ack) => {
@@ -293,6 +381,7 @@ export function createMetropolisServer(
     });
 
     socket.on('disconnect', () => {
+      leaveQueueForSocket(socket.id);
       roomManager.clearSocketRateLimit(socket.id);
       const { roomCode, playerId } = socket.data;
       if (roomCode && playerId) {
@@ -302,6 +391,7 @@ export function createMetropolisServer(
   });
 
   const close = async (): Promise<void> => {
+    matchmakingQueue.clear();
     roomManager.close();
     await new Promise<void>((resolve) => {
       io.close(() => resolve());

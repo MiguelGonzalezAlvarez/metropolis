@@ -445,6 +445,79 @@ body,
   padding: 6px 0;
 }
 
+.ranking-card {
+  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(15, 23, 42, 0.72);
+}
+
+.ranking-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.ranking-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(30, 41, 59, 0.55);
+  border: 1px solid var(--border-subtle);
+}
+
+.ranking-row.top-rank {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.ranking-stats {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-shrink: 0;
+  text-align: right;
+}
+
+.ranking-elo {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--accent-sky);
+}
+
+.matchmaking-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(11, 18, 32, 0.55);
+  border: 1px solid rgba(16, 185, 129, 0.32);
+}
+
+.matchmaking-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.82rem;
+}
+
+.matchmaking-queued {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.matchmaking-queued strong {
+  display: block;
+  font-size: 0.84rem;
+}
+
 /* ==================== GAME LAYOUT ==================== */
 
 .game-layout {

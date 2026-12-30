@@ -3,8 +3,11 @@ import {
   Bot,
   Copy,
   Check,
+  Globe,
   Play,
   Plus,
+  RefreshCw,
+  Trophy,
   Users,
   X,
   Wifi,
@@ -12,7 +15,11 @@ import {
   LogOut,
   ShieldCheck,
 } from 'lucide-react';
-import type { GameState } from '@metropolis/shared';
+import type {
+  GameState,
+  LeaderboardEntry,
+  MatchmakingQueueStatus,
+} from '@metropolis/shared';
 import type { CreateRoomParams, StoredSession } from '../services/gameClient';
 import { triggerHaptic } from '../utils/haptics';
 
@@ -22,10 +29,14 @@ interface LobbyProps {
   hostPlayerId: string | null;
   roomCode: string | null;
   connecting: boolean;
+  matchmaking: MatchmakingQueueStatus | null;
   error: string | null;
   storedSession: StoredSession | null;
   onCreateRoom: (params: CreateRoomParams) => void;
   onJoinRoom: (roomCode: string, playerName: string) => void;
+  onJoinMatchmaking: (playerName: string, targetPlayers: number) => void;
+  onLeaveMatchmaking: () => void;
+  onFetchLeaderboard: () => Promise<LeaderboardEntry[]>;
   onStartOffline: (params: CreateRoomParams, botCount: number) => void;
   onReconnect: () => void;
   onAddBot: () => void;
@@ -41,10 +52,14 @@ export function Lobby({
   hostPlayerId,
   roomCode,
   connecting,
+  matchmaking,
   error,
   storedSession,
   onCreateRoom,
   onJoinRoom,
+  onJoinMatchmaking,
+  onLeaveMatchmaking,
+  onFetchLeaderboard,
   onStartOffline,
   onReconnect,
   onAddBot,
@@ -60,8 +75,36 @@ export function Lobby({
   const [maxRounds, setMaxRounds] = useState<string>('25');
   const [inflationEnabled, setInflationEnabled] = useState(true);
   const [offlineBots, setOfflineBots] = useState(3);
+  const [publicPlayers, setPublicPlayers] = useState(2);
   const [copied, setCopied] = useState(false);
   const [showGoogleNotice, setShowGoogleNotice] = useState(false);
+  const [rankingOpen, setRankingOpen] = useState(false);
+  const [rankingLoading, setRankingLoading] = useState(false);
+  const [rankingError, setRankingError] = useState<string | null>(null);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+
+  const loadRanking = async () => {
+    setRankingLoading(true);
+    setRankingError(null);
+    try {
+      const entries = await onFetchLeaderboard();
+      setLeaderboard(entries);
+    } catch (err) {
+      setRankingError(
+        err instanceof Error ? err.message : 'No se pudo cargar el ranking ELO.',
+      );
+    } finally {
+      setRankingLoading(false);
+    }
+  };
+
+  const toggleRanking = () => {
+    const next = !rankingOpen;
+    setRankingOpen(next);
+    if (next) {
+      void loadRanking();
+    }
+  };
 
   const buildParams = (): CreateRoomParams => ({
     playerName: playerName.trim() || 'Jugador',
@@ -203,13 +246,83 @@ export function Lobby({
   return (
     <div className="lobby-shell">
       <div className="lobby-card lobby-landing">
-        <div className="brand-hero">
-          <img src="/icon.svg" alt="Metrópolis" className="brand-logo" width={48} height={48} />
-          <div>
-            <h1 className="brand-title">METRÓPOLIS</h1>
-            <p className="brand-subtitle">Estrategia urbana y economía cívica · 32 casillas</p>
+        <div className="lobby-header">
+          <div className="brand-hero">
+            <img src="/icon.svg" alt="Metrópolis" className="brand-logo" width={48} height={48} />
+            <div>
+              <h1 className="brand-title">METRÓPOLIS</h1>
+              <p className="brand-subtitle">Estrategia urbana y economía cívica · 32 casillas</p>
+            </div>
           </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            aria-expanded={rankingOpen}
+            onClick={() => {
+              triggerHaptic('tap');
+              toggleRanking();
+            }}
+          >
+            <Trophy size={15} />
+            Ranking
+          </button>
         </div>
+
+        {rankingOpen && (
+          <div className="section-card ranking-card" aria-label="Ranking ELO">
+            <div className="lobby-header">
+              <div className="section-head">
+                <Trophy size={16} className="accent-sky" />
+                <span>Ranking ELO (Partidas Públicas)</span>
+              </div>
+              <div className="row-btns">
+                <button
+                  type="button"
+                  className="btn-icon"
+                  aria-label="Actualizar ranking"
+                  disabled={rankingLoading}
+                  onClick={() => void loadRanking()}
+                >
+                  <RefreshCw size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="btn-icon"
+                  aria-label="Cerrar ranking"
+                  onClick={() => setRankingOpen(false)}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+
+            {rankingLoading && <p className="muted-sm">Cargando clasificación…</p>}
+            {rankingError && <p className="muted-sm">{rankingError}</p>}
+            {!rankingLoading && !rankingError && leaderboard.length === 0 && (
+              <p className="muted-sm">
+                Todavía no hay partidas públicas registradas. ¡Sé el primero en competir!
+              </p>
+            )}
+            {!rankingLoading && !rankingError && leaderboard.length > 0 && (
+              <div className="ranking-list">
+                {leaderboard.map((entry, idx) => (
+                  <div key={entry.playerKey} className={`ranking-row ${idx === 0 ? 'top-rank' : ''}`}>
+                    <div className="slot-left">
+                      <span className="rank-num">#{idx + 1}</span>
+                      <span className="slot-name">{entry.displayName}</span>
+                    </div>
+                    <div className="ranking-stats">
+                      <span className="ranking-elo">{entry.elo} ELO</span>
+                      <span className="muted-xs">
+                        {entry.wins}V / {entry.matchesPlayed}P
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {storedSession && (
           <div className="reconnect-banner">
@@ -299,12 +412,71 @@ export function Lobby({
           </div>
         </div>
 
-        {/* Create private room */}
+        {/* Public matchmaking + Private room */}
         <div className="section-card">
           <div className="section-head">
             <Wifi size={16} className="accent-emerald" />
             <span>Multijugador en línea</span>
           </div>
+
+          <div className="matchmaking-box">
+            <div className="matchmaking-head">
+              <span className="row-center">
+                <Globe size={15} className="accent-sky" />
+                <strong>Matchmaking público (ELO · Modo Rápido)</strong>
+              </span>
+            </div>
+            {matchmaking?.queued ? (
+              <div className="matchmaking-queued">
+                <div>
+                  <strong>Buscando rivales…</strong>
+                  <span className="muted-xs">
+                    En cola ({matchmaking.queueSize}/{matchmaking.targetPlayers} jugadores · Posición #{matchmaking.position})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-warning btn-sm"
+                  onClick={() => {
+                    triggerHaptic('tap');
+                    onLeaveMatchmaking();
+                  }}
+                >
+                  Cancelar
+                </button>
+              </div>
+            ) : (
+              <div className="inline-controls">
+                <label htmlFor="public-players" className="label-xs">
+                  Sala:
+                </label>
+                <select
+                  id="public-players"
+                  className="select-sm"
+                  value={publicPlayers}
+                  onChange={(e) => setPublicPlayers(Number(e.target.value))}
+                >
+                  <option value={2}>2 jug.</option>
+                  <option value={3}>3 jug.</option>
+                  <option value={4}>4 jug.</option>
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-primary grow"
+                  disabled={connecting}
+                  onClick={() => {
+                    triggerHaptic('tap');
+                    onJoinMatchmaking(playerName, publicPlayers);
+                  }}
+                >
+                  <Globe size={15} />
+                  {connecting ? 'Conectando…' : 'Buscar Partida Pública'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="divider-row">o configura una sala privada</div>
 
           <div className="config-grid">
             <div className="form-group">

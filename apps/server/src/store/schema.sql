@@ -35,6 +35,16 @@ CREATE TABLE IF NOT EXISTS match_players (
   PRIMARY KEY (match_id, player_id)
 );
 
+CREATE TABLE IF NOT EXISTS player_ratings (
+  player_key TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL,
+  elo INTEGER NOT NULL DEFAULT 1200,
+  matches_played INTEGER NOT NULL DEFAULT 0,
+  wins INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE INDEX IF NOT EXISTS idx_matches_ended_at ON matches (ended_at DESC);
 CREATE INDEX IF NOT EXISTS idx_matches_room_code ON matches (room_code);
 CREATE INDEX IF NOT EXISTS idx_match_players_player_id ON match_players (player_id);
+CREATE INDEX IF NOT EXISTS idx_player_ratings_elo ON player_ratings (elo DESC, wins DESC);

@@ -167,6 +167,7 @@ export interface RoomConfig {
   reconnectGraceMs: number;
   maxPlayers: number;
   fastMode: boolean;
+  isPublic?: boolean;
 }
 
 export type QuickEmote =
@@ -312,8 +313,34 @@ export interface RoomSummary {
   playerCount: number;
   maxPlayers: number;
   fastMode: boolean;
+  isPublic?: boolean;
   round: number;
   createdAt: number;
+}
+
+export interface LeaderboardEntry {
+  playerKey: string;
+  displayName: string;
+  elo: number;
+  matchesPlayed: number;
+  wins: number;
+  updatedAt: number;
+}
+
+export interface MatchmakingQueueStatus {
+  queued: boolean;
+  position: number;
+  queueSize: number;
+  targetPlayers: number;
+  fastMode: boolean;
+}
+
+export interface MatchmakingMatchFound {
+  roomId: string;
+  roomCode: string;
+  playerId: string;
+  sessionToken: string;
+  state: GameState;
 }
 
 export interface SocketAckError {
@@ -331,11 +358,24 @@ export type SocketAck<T = unknown> = SocketAckSuccess<T> | SocketAckError;
 
 export interface SocketClientEvents {
   'room:create': (
-    payload: { playerName: string; config?: Partial<RoomConfig>; token?: string; color?: string },
+    payload: {
+      playerName: string;
+      playerKey?: string;
+      config?: Partial<RoomConfig>;
+      token?: string;
+      color?: string;
+    },
     ack?: (res: SocketAck<{ roomId: string; roomCode: string; playerId: string; sessionToken: string; state: GameState }>) => void,
   ) => void;
   'room:join': (
-    payload: { roomCode: string; playerName: string; sessionToken?: string; token?: string; color?: string },
+    payload: {
+      roomCode: string;
+      playerName: string;
+      playerKey?: string;
+      sessionToken?: string;
+      token?: string;
+      color?: string;
+    },
     ack?: (res: SocketAck<{ roomId: string; roomCode: string; playerId: string; sessionToken: string; state: GameState }>) => void,
   ) => void;
   'room:leave': (ack?: (res: SocketAck<{ left: true }>) => void) => void;
@@ -348,6 +388,17 @@ export interface SocketClientEvents {
     ack?: (res: SocketAck<{ kicked: true; state: GameState }>) => void,
   ) => void;
   'room:start': (ack?: (res: SocketAck<{ state: GameState }>) => void) => void;
+  'matchmaking:join': (
+    payload: {
+      playerName: string;
+      playerKey?: string;
+      targetPlayers?: number;
+      token?: string;
+      color?: string;
+    },
+    ack?: (res: SocketAck<MatchmakingQueueStatus>) => void,
+  ) => void;
+  'matchmaking:leave': (ack?: (res: SocketAck<{ left: true }>) => void) => void;
   'game:action': (
     payload: GameAction,
     ack?: (res: SocketAck<{ state: GameState; events: GameEvent[] }>) => void,
@@ -365,4 +416,6 @@ export interface SocketServerEvents {
   'game:error': (payload: { error: GameErrorCode; message: string }) => void;
   'game:emote': (payload: { playerId: string; playerName: string; emote: QuickEmote; timestamp: number }) => void;
   'game:timer': (payload: { phase: GamePhase; deadlineAt: number | null; remainingMs: number }) => void;
+  'matchmaking:status': (payload: MatchmakingQueueStatus) => void;
+  'matchmaking:matched': (payload: MatchmakingMatchFound) => void;
 }
