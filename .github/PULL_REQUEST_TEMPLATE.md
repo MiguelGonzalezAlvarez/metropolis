@@ -26,14 +26,14 @@
 
 ## Veredicto Stage 5A — Technical Review
 
-- Estado: `PENDING` | `APPROVE` | `CHANGES_REQUESTED`
+- Estado: `PENDING` | `APPROVED` | `CHANGES_REQUESTED`
 - Revisor: `@reviewer-5a`
 - Notas de arquitectura, seguridad y pruebas:
   - <!-- Autoridad de servidor, determinismo del motor, cobertura de tests, manejo de errores -->
 
 ## Veredicto Stage 5B — Final Product & Anti-Bloat Gatekeeper
 
-- Estado: `PENDING` | `PASS` | `HOLD`
+- Estado: `PENDING` | `MERGE_APPROVED` | `HOLD_FOR_HUMAN`
 - Gatekeeper: `@gatekeeper-5b`
 - Notas de alineación de producto y cero bloat:
   - <!-- Criterios de aceptación de docs/SPEC.md, presupuesto de tamaño/rendimiento, sin dependencias innecesarias -->

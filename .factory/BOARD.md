@@ -1,7 +1,6 @@
 # Metrópolis — Factory Work Board
 
 ## Intake
-- `[P2]` Remove empty `if` branch in `apps/web/src/components/BoardCanvas.tsx` `handlePointerDown` and align verdict wording in `.github/PULL_REQUEST_TEMPLATE.md` (from Stage 5A/5B reviews)
 - `[P2]` Matchmaking público con sistema de ELO / Ranking (Phase 2)
 - `[P2]` Modo torneo con eliminación y reglas avanzadas de eventos globales cada X rondas (Phase 2)
 - `[P2]` Modo asíncrono con turnos de 24h y notificaciones Push (Phase 2)
@@ -19,9 +18,10 @@
 *(empty)*
 
 ## Review
-- `[P2]` #4 **Pin `CORS_ORIGIN` to explicit allowlist in production when `credentials: true`** — Run log: [2026-12-29-issue-4-pin-cors-origin.md](runs/2026-12-29-issue-4-pin-cors-origin.md)
+- `[P2]` #5 **Cleanup empty branch in BoardCanvas and align PR template verdict labels** — Run log: [2026-12-30-issue-5-cleanup-boardcanvas-pr-template.md](runs/2026-12-30-issue-5-cleanup-boardcanvas-pr-template.md)
 
 ## Done
+- `[P2]` #4 **Pin CORS_ORIGIN to explicit allowlist in production when `credentials: true`** — Enforces explicit origin allowlists across Express `cors` and Socket.IO `allowRequest` in production. Run log: [2026-12-29-issue-4-pin-cors-origin.md](runs/2026-12-29-issue-4-pin-cors-origin.md) (PR [#15](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/15), `5A: APPROVED`, `5B: MERGE_APPROVED`)
 - `[P2]` #3 **Clear room-scoped `disconnectTimers` when transitioning to `game_over`** — Clears room-scoped `disconnectTimers` and `botTimers` immediately on `game_over` and lobby cleanup. Run log: [2026-12-28-issue-3-clear-gameover-timers.md](runs/2026-12-28-issue-3-clear-gameover-timers.md) (PR [#14](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/14), `5A: APPROVED`, `5B: MERGE_APPROVED`)
 - `[P1]` #2 **Persist `RoomSessionMeta` (`sessionTokens`, `hostPlayerId`) to Redis** — Persists room host ownership and session tokens via `GameStore` (`InMemoryGameStore` + `RedisGameStore`) across restarts. Run log: [2026-12-28-issue-2-persist-room-session-meta.md](runs/2026-12-28-issue-2-persist-room-session-meta.md) (PR [#13](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/13), `5A: APPROVED`, `5B: MERGE_APPROVED`)
 - `[P1]` #1 **Use crypto.timingSafeEqual for session token comparison** — Hardens session token authentication against side-channel timing analysis attacks in `RoomManager`. Run log: [2026-12-28-issue-1-timing-safe-token.md](runs/2026-12-28-issue-1-timing-safe-token.md) (PR [#12](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/12), `5A: APPROVED`, `5B: MERGE_APPROVED`)
