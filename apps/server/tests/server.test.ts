@@ -503,6 +503,20 @@ describe('@metropolis/server integration', () => {
     expect(await store.listRoomCodes()).toEqual(['RDS001']);
     expect(await store.getMeta('RDS001')).toEqual(meta);
 
+    // Optional playerKeys round-trips and sanitizes dangerous keys
+    await store.setMeta('rds002', {
+      hostPlayerId: 'p1',
+      sessionTokens: { p1: 'tok_redis_abc' },
+      playerKeys: { p1: 'usr_p1', bad: '__proto__' },
+      recordedMatch: false,
+    });
+    expect(await store.getMeta('RDS002')).toEqual({
+      hostPlayerId: 'p1',
+      sessionTokens: { p1: 'tok_redis_abc' },
+      playerKeys: { p1: 'usr_p1' },
+      recordedMatch: false,
+    });
+
     // Corrupted metadata JSON degrades safely to null
     entries.set('metropolis:room_meta:BAD001', { value: '{broken', ttl: ROOM_TTL_SECONDS });
     expect(await store.getMeta('BAD001')).toBeNull();

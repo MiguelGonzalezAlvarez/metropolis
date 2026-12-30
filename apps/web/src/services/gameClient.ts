@@ -72,20 +72,32 @@ const STORAGE_KEY = 'metropolis.session.v1';
 const PLAYER_KEY_STORAGE_KEY = 'metropolis.player_key.v1';
 const BOT_NAMES = ['Lía', 'Mateo', 'Nora', 'Santi', 'Clara'];
 
+function generateClientPlayerKey(): string {
+  if (typeof crypto !== 'undefined') {
+    if (typeof crypto.randomUUID === 'function') {
+      return `usr_${crypto.randomUUID().slice(0, 12)}`;
+    }
+    if (typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(6);
+      crypto.getRandomValues(bytes);
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      return `usr_${hex}`;
+    }
+  }
+  return `usr_${Date.now().toString(36)}`;
+}
+
 function getOrCreatePlayerKey(): string {
   try {
     const existing = localStorage.getItem(PLAYER_KEY_STORAGE_KEY);
     if (existing && existing.trim().length > 0) {
       return existing;
     }
-    const generated =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? `usr_${crypto.randomUUID().slice(0, 12)}`
-        : `usr_${Math.random().toString(36).slice(2, 12)}`;
+    const generated = generateClientPlayerKey();
     localStorage.setItem(PLAYER_KEY_STORAGE_KEY, generated);
     return generated;
   } catch {
-    return `usr_${Math.random().toString(36).slice(2, 12)}`;
+    return generateClientPlayerKey();
   }
 }
 

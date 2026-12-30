@@ -144,12 +144,17 @@ export class RedisGameStore implements GameStore {
           sessionTokens[playerId] = token;
         }
       }
-      const playerKeys: Record<string, string> = {};
+      const result: RoomSessionMeta = {
+        hostPlayerId: parsed.hostPlayerId,
+        sessionTokens,
+        recordedMatch: Boolean(parsed.recordedMatch),
+      };
       if (
         parsed.playerKeys &&
         typeof parsed.playerKeys === 'object' &&
         !Array.isArray(parsed.playerKeys)
       ) {
+        const playerKeys: Record<string, string> = {};
         for (const [playerId, key] of Object.entries(parsed.playerKeys)) {
           if (
             typeof key === 'string' &&
@@ -163,13 +168,9 @@ export class RedisGameStore implements GameStore {
             playerKeys[playerId] = key;
           }
         }
+        result.playerKeys = playerKeys;
       }
-      return {
-        hostPlayerId: parsed.hostPlayerId,
-        sessionTokens,
-        playerKeys,
-        recordedMatch: Boolean(parsed.recordedMatch),
-      };
+      return result;
     } catch {
       return null;
     }
