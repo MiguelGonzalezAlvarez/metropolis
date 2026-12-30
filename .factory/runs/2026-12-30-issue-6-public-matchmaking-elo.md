@@ -1,8 +1,8 @@
 # Run Log: 2026-12-30-issue-6-public-matchmaking-elo
 
-- **Status**: `REVIEW`
+- **Status**: `COMPLETED`
 - **Owner / Swarm**: Autonomous AI Software Factory (Metrópolis)
-- **Branch / PR**: `factory/2026-12-30-issue-6-public-matchmaking-elo` -> `main`
+- **Branch / PR**: `factory/2026-12-30-issue-6-public-matchmaking-elo` -> `main` (PR #17)
 
 ## 1. Intake
 - Source: GitHub Issue #6 (`[P2] Matchmaking público con sistema de ELO / Ranking`) & `.factory/BOARD.md`.
@@ -79,8 +79,12 @@
   - Anti-copyright & verification: `npm run factory:check` (`ip-guard` PASS), `node --test apps/web/tests/boardGeometry.test.ts` (3/3 PASS), and `node --check` on all modified/new `.ts` files PASS.
 
 ## 5B. Final Product & Anti-Bloat Gatekeeper (`gatekeeper-5b`)
-- Verdict: `PENDING`
-- Rationale: *(pending)*
+- Verdict: `MERGE_APPROVED`
+- Rationale:
+  - Delivers full Issue #6 value: deterministic multi-player Elo (`@metropolis/engine`), 2–4 player Fast-mode public matchmaking queue with auto-start (`@metropolis/server`), PostgreSQL + in-memory rating persistence and `GET /api/leaderboard`, and minimal Lobby matchmaking + Ranking ELO UI (`@metropolis/web`).
+  - Zero new npm dependencies, zero bloat/dead code, responsive 360px–4K layout, and 100% Metrópolis anti-copyright compliance.
+  - Full GitHub Actions CI (`Verify`, `GitGuardian`, `SonarCloud`) green and PR #17 mergeable cleanly.
 
 ## 6. Done
-- Outcome & follow-ups: *(pending)*
+- Outcome & follow-ups:
+  - PR [#17](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/17) (`Closes #6`) verified (`5A: APPROVED`, `5B: MERGE_APPROVED`, CI green) and queued for squash-merge into `main`.
