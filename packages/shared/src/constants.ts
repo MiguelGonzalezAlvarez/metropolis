@@ -12,6 +12,11 @@ export const AUCTION_MIN_INCREMENT = 10;
 export const UNMORTGAGE_INTEREST_RATE = 0.1;
 export const MODULE_SELL_REFUND_RATE = 0.5;
 export const MAX_EVENT_LOG_SIZE = 100;
+export const DEFAULT_ELO = 1200;
+export const MIN_ELO = 100;
+export const ELO_K_FACTOR = 32;
+export const MATCHMAKING_MIN_PLAYERS = 2;
+export const MATCHMAKING_MAX_PLAYERS = 4;
 
 export const DEFAULT_ROOM_CONFIG: RoomConfig = {
   startingBalance: 1500,

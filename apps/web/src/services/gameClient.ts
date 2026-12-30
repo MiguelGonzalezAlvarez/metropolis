@@ -9,6 +9,9 @@ import {
   type GameAction,
   type GameEvent,
   type GameState,
+  type LeaderboardEntry,
+  type MatchmakingMatchFound,
+  type MatchmakingQueueStatus,
   type QuickEmote,
   type RoomConfig,
   type SocketAck,
@@ -44,6 +47,7 @@ export interface GameClientSnapshot {
   mode: ClientMode;
   connected: boolean;
   connecting: boolean;
+  matchmaking: MatchmakingQueueStatus | null;
   state: GameState | null;
   playerId: string | null;
   roomCode: string | null;
@@ -65,7 +69,37 @@ export interface CreateRoomParams {
 type Listener = (snapshot: GameClientSnapshot) => void;
 
 const STORAGE_KEY = 'metropolis.session.v1';
+const PLAYER_KEY_STORAGE_KEY = 'metropolis.player_key.v1';
 const BOT_NAMES = ['Lía', 'Mateo', 'Nora', 'Santi', 'Clara'];
+
+function generateClientPlayerKey(): string {
+  if (typeof crypto !== 'undefined') {
+    if (typeof crypto.randomUUID === 'function') {
+      return `usr_${crypto.randomUUID().slice(0, 12)}`;
+    }
+    if (typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(6);
+      crypto.getRandomValues(bytes);
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      return `usr_${hex}`;
+    }
+  }
+  return `usr_${Date.now().toString(36)}`;
+}
+
+function getOrCreatePlayerKey(): string {
+  try {
+    const existing = localStorage.getItem(PLAYER_KEY_STORAGE_KEY);
+    if (existing && existing.trim().length > 0) {
+      return existing;
+    }
+    const generated = generateClientPlayerKey();
+    localStorage.setItem(PLAYER_KEY_STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return generateClientPlayerKey();
+  }
+}
 
 function getServerUrl(): string {
   const configured = import.meta.env.VITE_SERVER_URL as string | undefined;
@@ -152,6 +186,7 @@ export class GameClient {
     mode: 'idle',
     connected: false,
     connecting: false,
+    matchmaking: null,
     state: null,
     playerId: null,
     roomCode: null,
@@ -262,7 +297,7 @@ export class GameClient {
 
     socket.on('disconnect', () => {
       if (this.snapshot.mode === 'online') {
-        this.emit({ connected: false });
+        this.emit({ connected: false, matchmaking: null });
       }
     });
 
@@ -270,6 +305,7 @@ export class GameClient {
       this.emit({
         connected: false,
         connecting: false,
+        matchmaking: null,
         error: 'No se pudo conectar con el servidor. Puedes usar "Jugar Offline vs Bots".',
       });
     });
@@ -302,6 +338,34 @@ export class GameClient {
 
     socket.on('game:timer', ({ remainingMs }) => {
       this.emit({ remainingMs });
+    });
+
+    socket.on('matchmaking:status', (status) => {
+      this.emit({ matchmaking: status.queued ? status : null });
+    });
+
+    socket.on('matchmaking:matched', (payload: MatchmakingMatchFound) => {
+      const playerName = payload.state.players[payload.playerId]?.name ?? 'Jugador';
+      saveStoredSession({
+        roomCode: payload.roomCode,
+        playerId: payload.playerId,
+        token: payload.sessionToken,
+        playerName,
+        savedAt: Date.now(),
+      });
+      this.emit({
+        mode: 'online',
+        connected: true,
+        connecting: false,
+        matchmaking: null,
+        state: payload.state,
+        playerId: payload.playerId,
+        roomCode: payload.roomCode,
+        hostPlayerId: payload.state.playerOrder[0] ?? payload.playerId,
+        error: null,
+        lastEvents: payload.state.events.slice(-3),
+      });
+      this.startDeadlineTicker();
     });
 
     this.socket = socket;
@@ -369,7 +433,12 @@ export class GameClient {
         sessionToken: string;
         state: GameState;
       }>(
-        (ack) => socket.emit('room:create', { playerName, config }, ack),
+        (ack) =>
+          socket.emit(
+            'room:create',
+            { playerName, playerKey: getOrCreatePlayerKey(), config },
+            ack,
+          ),
         'No se pudo crear la sala.',
       );
 
@@ -390,6 +459,7 @@ export class GameClient {
         mode: 'online',
         connected: true,
         connecting: false,
+        matchmaking: null,
         state: res.data.state,
         playerId: res.data.playerId,
         roomCode: res.data.roomCode,
@@ -430,7 +500,12 @@ export class GameClient {
         sessionToken: string;
         state: GameState;
       }>(
-        (ack) => socket.emit('room:join', { roomCode, playerName, sessionToken }, ack),
+        (ack) =>
+          socket.emit(
+            'room:join',
+            { roomCode, playerName, playerKey: getOrCreatePlayerKey(), sessionToken },
+            ack,
+          ),
         'No se pudo unir a la sala.',
       );
 
@@ -826,6 +901,67 @@ export class GameClient {
     return false;
   }
 
+  async joinMatchmaking(playerNameInput: string, targetPlayers = 2): Promise<boolean> {
+    this.clearTimers();
+    const playerName = playerNameInput.trim() || 'Jugador';
+    try {
+      const socket = await this.connectOnline();
+      const res = await this.emitWithAck<MatchmakingQueueStatus>(
+        (ack) =>
+          socket.emit(
+            'matchmaking:join',
+            {
+              playerName,
+              playerKey: getOrCreatePlayerKey(),
+              targetPlayers,
+            },
+            ack,
+          ),
+        'No se pudo entrar en la cola pública.',
+      );
+
+      if (!res.ok) {
+        this.emit({ error: res.message, connecting: false });
+        return false;
+      }
+
+      this.emit({
+        mode: 'online',
+        connected: true,
+        connecting: false,
+        matchmaking: res.data.queued ? res.data : null,
+        error: null,
+      });
+      return true;
+    } catch (err) {
+      this.emit({
+        connecting: false,
+        matchmaking: null,
+        error: err instanceof Error ? err.message : 'Error de conexión.',
+      });
+      return false;
+    }
+  }
+
+  async leaveMatchmaking(): Promise<void> {
+    if (this.socket?.connected) {
+      await this.emitWithAck<{ left: true }>(
+        (ack) => this.socket!.emit('matchmaking:leave', ack),
+        'No se pudo salir de la cola pública.',
+      );
+    }
+    this.emit({ matchmaking: null });
+  }
+
+  async fetchLeaderboard(limit = 20): Promise<LeaderboardEntry[]> {
+    const res = await fetch(`${getServerUrl()}/api/leaderboard?limit=${encodeURIComponent(String(limit))}`);
+    if (!res.ok) {
+      throw new Error('No se pudo cargar el ranking ELO.');
+    }
+    const payload = (await res.json()) as { leaderboard?: LeaderboardEntry[] };
+    return Array.isArray(payload.leaderboard) ? payload.leaderboard : [];
+  }
+
   leaveRoom(): void {
     this.clearTimers();
     if (this.socket?.connected) {
@@ -837,6 +973,7 @@ export class GameClient {
       mode: 'idle',
       connected: false,
       connecting: false,
+      matchmaking: null,
       state: null,
       playerId: null,
       roomCode: null,

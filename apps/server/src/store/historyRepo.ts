@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import type { LeaderboardEntry } from '@metropolis/shared';
 import pg from 'pg';
 
 const { Pool } = pg;
@@ -39,6 +40,9 @@ export interface HistoryRepository {
   upsertGuestUser(user: GuestUserRecord): Promise<void>;
   recordMatchResult(match: MatchResultRecord): Promise<void>;
   getRecentMatches(limit?: number): Promise<MatchResultRecord[]>;
+  getPlayerRatings(playerKeys: string[]): Promise<Record<string, LeaderboardEntry>>;
+  upsertPlayerRatings(entries: LeaderboardEntry[]): Promise<void>;
+  getLeaderboard(limit?: number): Promise<LeaderboardEntry[]>;
   close(): Promise<void>;
 }
 
@@ -78,9 +82,19 @@ CREATE TABLE IF NOT EXISTS match_players (
   PRIMARY KEY (match_id, player_id)
 );
 
+CREATE TABLE IF NOT EXISTS player_ratings (
+  player_key TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL,
+  elo INTEGER NOT NULL DEFAULT 1200,
+  matches_played INTEGER NOT NULL DEFAULT 0,
+  wins INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE INDEX IF NOT EXISTS idx_matches_ended_at ON matches (ended_at DESC);
 CREATE INDEX IF NOT EXISTS idx_matches_room_code ON matches (room_code);
 CREATE INDEX IF NOT EXISTS idx_match_players_player_id ON match_players (player_id);
+CREATE INDEX IF NOT EXISTS idx_player_ratings_elo ON player_ratings (elo DESC, wins DESC);
 `;
 
 function loadSchemaSql(): string {
@@ -98,6 +112,7 @@ export class InMemoryHistoryRepository implements HistoryRepository {
   readonly kind = 'memory' as const;
   private readonly users = new Map<string, GuestUserRecord>();
   private readonly matches: MatchResultRecord[] = [];
+  private readonly ratings = new Map<string, LeaderboardEntry>();
   private readonly maxStored = 200;
 
   async upsertGuestUser(user: GuestUserRecord): Promise<void> {
@@ -122,9 +137,40 @@ export class InMemoryHistoryRepository implements HistoryRepository {
     return this.matches.slice(0, safeLimit).map((m) => structuredClone(m));
   }
 
+  async getPlayerRatings(playerKeys: string[]): Promise<Record<string, LeaderboardEntry>> {
+    const out: Record<string, LeaderboardEntry> = {};
+    for (const key of playerKeys) {
+      const entry = this.ratings.get(key);
+      if (entry) {
+        out[key] = { ...entry };
+      }
+    }
+    return out;
+  }
+
+  async upsertPlayerRatings(entries: LeaderboardEntry[]): Promise<void> {
+    for (const entry of entries) {
+      this.ratings.set(entry.playerKey, { ...entry });
+    }
+  }
+
+  async getLeaderboard(limit = 20): Promise<LeaderboardEntry[]> {
+    const safeLimit = Math.max(1, Math.min(100, limit));
+    return Array.from(this.ratings.values())
+      .sort((a, b) => {
+        if (b.elo !== a.elo) return b.elo - a.elo;
+        if (b.wins !== a.wins) return b.wins - a.wins;
+        if (b.matchesPlayed !== a.matchesPlayed) return b.matchesPlayed - a.matchesPlayed;
+        return a.displayName.localeCompare(b.displayName);
+      })
+      .slice(0, safeLimit)
+      .map((entry) => ({ ...entry }));
+  }
+
   async close(): Promise<void> {
     this.users.clear();
     this.matches.length = 0;
+    this.ratings.clear();
   }
 }
 
@@ -308,6 +354,105 @@ export class PostgresHistoryRepository implements HistoryRepository {
       startedAt: Math.round(Number(row.started_at_ms)),
       endedAt: Math.round(Number(row.ended_at_ms)),
       players: playersByMatch.get(String(row.id)) ?? [],
+    }));
+  }
+
+  async getPlayerRatings(playerKeys: string[]): Promise<Record<string, LeaderboardEntry>> {
+    if (playerKeys.length === 0) return {};
+    await this.ensureInitialized();
+    const res = await this.pool.query(
+      `
+      SELECT
+        player_key,
+        display_name,
+        elo,
+        matches_played,
+        wins,
+        EXTRACT(EPOCH FROM updated_at) * 1000 AS updated_at_ms
+      FROM player_ratings
+      WHERE player_key = ANY($1::text[])
+      `,
+      [playerKeys],
+    );
+
+    const out: Record<string, LeaderboardEntry> = {};
+    for (const row of res.rows) {
+      const playerKey = String(row.player_key);
+      out[playerKey] = {
+        playerKey,
+        displayName: String(row.display_name),
+        elo: Number(row.elo),
+        matchesPlayed: Number(row.matches_played),
+        wins: Number(row.wins),
+        updatedAt: Math.round(Number(row.updated_at_ms)),
+      };
+    }
+    return out;
+  }
+
+  async upsertPlayerRatings(entries: LeaderboardEntry[]): Promise<void> {
+    if (entries.length === 0) return;
+    await this.ensureInitialized();
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      for (const entry of entries) {
+        await client.query(
+          `
+          INSERT INTO player_ratings (player_key, display_name, elo, matches_played, wins, updated_at)
+          VALUES ($1, $2, $3, $4, $5, to_timestamp($6 / 1000.0))
+          ON CONFLICT (player_key) DO UPDATE SET
+            display_name = EXCLUDED.display_name,
+            elo = EXCLUDED.elo,
+            matches_played = EXCLUDED.matches_played,
+            wins = EXCLUDED.wins,
+            updated_at = EXCLUDED.updated_at
+          `,
+          [
+            entry.playerKey,
+            entry.displayName,
+            entry.elo,
+            entry.matchesPlayed,
+            entry.wins,
+            entry.updatedAt,
+          ],
+        );
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async getLeaderboard(limit = 20): Promise<LeaderboardEntry[]> {
+    await this.ensureInitialized();
+    const safeLimit = Math.max(1, Math.min(100, limit));
+    const res = await this.pool.query(
+      `
+      SELECT
+        player_key,
+        display_name,
+        elo,
+        matches_played,
+        wins,
+        EXTRACT(EPOCH FROM updated_at) * 1000 AS updated_at_ms
+      FROM player_ratings
+      ORDER BY elo DESC, wins DESC, matches_played DESC, display_name ASC
+      LIMIT $1
+      `,
+      [safeLimit],
+    );
+
+    return res.rows.map((row) => ({
+      playerKey: String(row.player_key),
+      displayName: String(row.display_name),
+      elo: Number(row.elo),
+      matchesPlayed: Number(row.matches_played),
+      wins: Number(row.wins),
+      updatedAt: Math.round(Number(row.updated_at_ms)),
     }));
   }
 

@@ -1,7 +1,6 @@
 # Metrópolis — Factory Work Board
 
 ## Intake
-- `[P2]` Matchmaking público con sistema de ELO / Ranking (Phase 2)
 - `[P2]` Modo torneo con eliminación y reglas avanzadas de eventos globales cada X rondas (Phase 2)
 - `[P2]` Modo asíncrono con turnos de 24h y notificaciones Push (Phase 2)
 - `[P2]` Sistema de repetición de partidas (Replays) desde log de eventos (Phase 2)
@@ -18,9 +17,11 @@
 *(empty)*
 
 ## Review
-- `[P2]` #5 **Cleanup empty branch in BoardCanvas and align PR template verdict labels** — Run log: [2026-12-30-issue-5-cleanup-boardcanvas-pr-template.md](runs/2026-12-30-issue-5-cleanup-boardcanvas-pr-template.md)
+*(empty)*
 
 ## Done
+- `[P2]` #6 **Matchmaking público con sistema de ELO / Ranking** — Deterministic multi-player Elo (`@metropolis/engine`), 2–4 player Fast-mode public matchmaking queue with auto-start (`@metropolis/server`), PostgreSQL + in-memory rating persistence (`GET /api/leaderboard`), and minimal Lobby matchmaking + Ranking ELO view (`@metropolis/web`). Run log: [2026-12-30-issue-6-public-matchmaking-elo.md](runs/2026-12-30-issue-6-public-matchmaking-elo.md) (PR [#17](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/17), `5A: APPROVED`, `5B: MERGE_APPROVED`)
+- `[P2]` #5 **Cleanup empty branch in BoardCanvas and align PR template verdict labels** — Removed dead branch/unused import in `BoardCanvas.tsx`, extracted pure `boardGeometry.ts` with `node:test` coverage, and aligned PR template verdict labels. Run log: [2026-12-30-issue-5-cleanup-boardcanvas-pr-template.md](runs/2026-12-30-issue-5-cleanup-boardcanvas-pr-template.md) (PR [#16](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/16), `5A: APPROVED`, `5B: MERGE_APPROVED`)
 - `[P2]` #4 **Pin CORS_ORIGIN to explicit allowlist in production when `credentials: true`** — Enforces explicit origin allowlists across Express `cors` and Socket.IO `allowRequest` in production. Run log: [2026-12-29-issue-4-pin-cors-origin.md](runs/2026-12-29-issue-4-pin-cors-origin.md) (PR [#15](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/15), `5A: APPROVED`, `5B: MERGE_APPROVED`)
 - `[P2]` #3 **Clear room-scoped `disconnectTimers` when transitioning to `game_over`** — Clears room-scoped `disconnectTimers` and `botTimers` immediately on `game_over` and lobby cleanup. Run log: [2026-12-28-issue-3-clear-gameover-timers.md](runs/2026-12-28-issue-3-clear-gameover-timers.md) (PR [#14](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/14), `5A: APPROVED`, `5B: MERGE_APPROVED`)
 - `[P1]` #2 **Persist `RoomSessionMeta` (`sessionTokens`, `hostPlayerId`) to Redis** — Persists room host ownership and session tokens via `GameStore` (`InMemoryGameStore` + `RedisGameStore`) across restarts. Run log: [2026-12-28-issue-2-persist-room-session-meta.md](runs/2026-12-28-issue-2-persist-room-session-meta.md) (PR [#13](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/13), `5A: APPROVED`, `5B: MERGE_APPROVED`)

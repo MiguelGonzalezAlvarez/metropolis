@@ -3,6 +3,9 @@ import { io as createClient, type Socket } from 'socket.io-client';
 import { afterEach, describe, expect, it } from 'vitest';
 import type {
   GameState,
+  LeaderboardEntry,
+  MatchmakingMatchFound,
+  MatchmakingQueueStatus,
   SocketAck,
   SocketClientEvents,
   SocketServerEvents,
@@ -17,6 +20,7 @@ import {
   loadConfig,
   parseCorsOrigin,
 } from '../src/config.js';
+import { MatchmakingQueue } from '../src/rooms/matchmaking.js';
 import { safeTokenCompare } from '../src/rooms/roomManager.js';
 import {
   InMemoryGameStore,
@@ -499,6 +503,20 @@ describe('@metropolis/server integration', () => {
     expect(await store.listRoomCodes()).toEqual(['RDS001']);
     expect(await store.getMeta('RDS001')).toEqual(meta);
 
+    // Optional playerKeys round-trips and sanitizes dangerous keys
+    await store.setMeta('rds002', {
+      hostPlayerId: 'p1',
+      sessionTokens: { p1: 'tok_redis_abc' },
+      playerKeys: { p1: 'usr_p1', bad: '__proto__' },
+      recordedMatch: false,
+    });
+    expect(await store.getMeta('RDS002')).toEqual({
+      hostPlayerId: 'p1',
+      sessionTokens: { p1: 'tok_redis_abc' },
+      playerKeys: { p1: 'usr_p1' },
+      recordedMatch: false,
+    });
+
     // Corrupted metadata JSON degrades safely to null
     entries.set('metropolis:room_meta:BAD001', { value: '{broken', ttl: ROOM_TTL_SECONDS });
     expect(await store.getMeta('BAD001')).toBeNull();
@@ -912,5 +930,164 @@ describe('@metropolis/server integration', () => {
     });
     expect(err).toBeInstanceOf(Error);
     rejectedSocket.close();
+  });
+
+  it('deduplicates, isolates buckets, and updates queue positions in MatchmakingQueue', () => {
+    const queue = new MatchmakingQueue();
+
+    const p1 = queue.enqueue({
+      socketId: 'sock-1',
+      playerName: 'Elena',
+      playerKey: 'usr_elena',
+      targetPlayers: 3,
+    });
+    expect(p1.matched).toBeNull();
+    expect(p1.status).toEqual({
+      queued: true,
+      position: 1,
+      queueSize: 1,
+      targetPlayers: 3,
+      fastMode: true,
+    });
+
+    // Same playerKey re-enqueuing from a different socket replaces instead of duplicating
+    const p1Dup = queue.enqueue({
+      socketId: 'sock-1b',
+      playerName: 'Elena',
+      playerKey: 'usr_elena',
+      targetPlayers: 3,
+    });
+    expect(p1Dup.matched).toBeNull();
+    expect(queue.getQueueSize(3)).toBe(1);
+
+    const p2 = queue.enqueue({
+      socketId: 'sock-2',
+      playerName: 'Marcos',
+      playerKey: 'usr_marcos',
+      targetPlayers: 3,
+    });
+    expect(p2.matched).toBeNull();
+    expect(p2.status.position).toBe(2);
+    expect(p2.status.queueSize).toBe(2);
+
+    // Leaving updates remaining queued player's position
+    const leaveRes = queue.removeBySocketId('sock-1b');
+    expect(leaveRes.removed).toBe(true);
+    expect(leaveRes.notifications).toEqual([
+      {
+        socketId: 'sock-2',
+        status: {
+          queued: true,
+          position: 1,
+          queueSize: 1,
+          targetPlayers: 3,
+          fastMode: true,
+        },
+      },
+    ]);
+
+    // Target players clamps to 2..4
+    const clamped = queue.enqueue({
+      socketId: 'sock-3',
+      playerName: 'Nora',
+      playerKey: 'usr_nora',
+      targetPlayers: 99,
+    });
+    expect(clamped.targetPlayers).toBe(4);
+    expect(clamped.matched).toBeNull();
+  });
+
+  it('pairs public matchmaking players in Fast mode, starts the room automatically, and updates Elo leaderboard', async () => {
+    const { baseUrl } = await bootServer();
+
+    const emptyLbRes = await fetch(`${baseUrl}/api/leaderboard`);
+    expect(emptyLbRes.status).toBe(200);
+    const emptyLbPayload = (await emptyLbRes.json()) as { leaderboard: LeaderboardEntry[] };
+    expect(emptyLbPayload.leaderboard).toEqual([]);
+
+    const elena = await connectClient(baseUrl);
+    const clara = await connectClient(baseUrl);
+    const marcos = await connectClient(baseUrl);
+
+    // Clara queues for 3-player match (different bucket) and then leaves
+    const claraJoin = await emitWithAck<MatchmakingQueueStatus>(clara, 'matchmaking:join', {
+      playerName: 'Clara',
+      playerKey: 'usr_clara',
+      targetPlayers: 3,
+    });
+    expect(claraJoin.ok).toBe(true);
+    if (claraJoin.ok) {
+      expect(claraJoin.data.queued).toBe(true);
+      expect(claraJoin.data.targetPlayers).toBe(3);
+    }
+    const claraLeave = await emitWithAck<{ left: true }>(clara, 'matchmaking:leave');
+    expect(claraLeave.ok).toBe(true);
+
+    const elenaMatchedPromise = waitForEvent<MatchmakingMatchFound>(elena, 'matchmaking:matched');
+    const marcosMatchedPromise = waitForEvent<MatchmakingMatchFound>(marcos, 'matchmaking:matched');
+
+    const elenaJoin = await emitWithAck<MatchmakingQueueStatus>(elena, 'matchmaking:join', {
+      playerName: 'Elena',
+      playerKey: 'usr_elena',
+      targetPlayers: 2,
+    });
+    expect(elenaJoin.ok).toBe(true);
+    if (elenaJoin.ok) {
+      expect(elenaJoin.data.queued).toBe(true);
+      expect(elenaJoin.data.position).toBe(1);
+      expect(elenaJoin.data.queueSize).toBe(1);
+      expect(elenaJoin.data.fastMode).toBe(true);
+    }
+
+    const marcosJoin = await emitWithAck<MatchmakingQueueStatus>(marcos, 'matchmaking:join', {
+      playerName: 'Marcos',
+      playerKey: 'usr_marcos',
+      targetPlayers: 2,
+    });
+    expect(marcosJoin.ok).toBe(true);
+    if (marcosJoin.ok) {
+      expect(marcosJoin.data.queued).toBe(false);
+    }
+
+    const [elenaMatch, marcosMatch] = await Promise.all([elenaMatchedPromise, marcosMatchedPromise]);
+    expect(elenaMatch.roomCode).toBe(marcosMatch.roomCode);
+    expect(elenaMatch.state.phase).toBe('awaiting_roll');
+    expect(elenaMatch.state.config.fastMode).toBe(true);
+    expect(elenaMatch.state.config.isPublic).toBe(true);
+    expect(elenaMatch.state.config.maxPlayers).toBe(2);
+    expect(elenaMatch.state.playerOrder).toHaveLength(2);
+    expect(elenaMatch.playerId).not.toBe(marcosMatch.playerId);
+
+    // Elena (active player) declares bankruptcy -> Marcos wins public match
+    const marcosGameOver = waitForEvent<{ state: GameState }>(
+      marcos,
+      'game:state',
+      (payload) => payload.state.phase === 'game_over',
+    );
+
+    const bankruptAck = await emitWithAck<{ state: GameState }>(elena, 'game:action', {
+      type: 'DECLARE_BANKRUPTCY',
+    });
+    expect(bankruptAck.ok).toBe(true);
+    await marcosGameOver;
+
+    const lbRes = await fetch(`${baseUrl}/api/leaderboard?limit=10`);
+    expect(lbRes.status).toBe(200);
+    const lbPayload = (await lbRes.json()) as { leaderboard: LeaderboardEntry[] };
+    expect(lbPayload.leaderboard).toHaveLength(2);
+    expect(lbPayload.leaderboard[0]).toMatchObject({
+      playerKey: 'usr_marcos',
+      displayName: 'Marcos',
+      elo: 1216,
+      matchesPlayed: 1,
+      wins: 1,
+    });
+    expect(lbPayload.leaderboard[1]).toMatchObject({
+      playerKey: 'usr_elena',
+      displayName: 'Elena',
+      elo: 1184,
+      matchesPlayed: 1,
+      wins: 0,
+    });
   });
 });

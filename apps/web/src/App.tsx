@@ -58,10 +58,16 @@ export function App() {
         hostPlayerId={snap.hostPlayerId}
         roomCode={snap.roomCode}
         connecting={snap.connecting}
+        matchmaking={snap.matchmaking}
         error={snap.error}
         storedSession={storedSession}
         onCreateRoom={(params) => void gameClient.createRoom(params)}
         onJoinRoom={(code, name) => void gameClient.joinRoom(code, name)}
+        onJoinMatchmaking={(name, targetPlayers) =>
+          void gameClient.joinMatchmaking(name, targetPlayers)
+        }
+        onLeaveMatchmaking={() => void gameClient.leaveMatchmaking()}
+        onFetchLeaderboard={() => gameClient.fetchLeaderboard()}
         onStartOffline={(params, bots) => gameClient.startOfflineDemo(params, bots)}
         onReconnect={() => void gameClient.reconnectStored()}
         onAddBot={() => void gameClient.addBot()}

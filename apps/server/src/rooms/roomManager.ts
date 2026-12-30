@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
+  DEFAULT_ELO,
   DEFAULT_ROOM_CONFIG,
   FAST_ROOM_CONFIG,
   MAX_PLAYERS,
@@ -10,6 +11,7 @@ import {
   type GameErrorCode,
   type GameEvent,
   type GameState,
+  type LeaderboardEntry,
   type QuickEmote,
   type RoomConfig,
   type RoomSummary,
@@ -17,6 +19,7 @@ import {
 } from '@metropolis/shared';
 import {
   applyAction,
+  calculateMultiplayerElo,
   calculateNetWorth,
   chooseBotAction,
   createGameState,
@@ -27,6 +30,7 @@ import {
 import type { Server as SocketIOServer } from 'socket.io';
 import type { GameStore, RoomSessionMeta } from '../store/gameStore.js';
 import type { HistoryRepository, MatchPlayerRecord } from '../store/historyRepo.js';
+import { normalizePlayerKey } from './matchmaking.js';
 
 /**
  * Constant-time comparison for session tokens to prevent timing analysis attacks.
@@ -142,6 +146,7 @@ export class RoomManager {
       playerCount: state.playerOrder.length,
       maxPlayers: state.config.maxPlayers,
       fastMode: state.config.fastMode,
+      isPublic: Boolean(state.config.isPublic),
       round: state.round,
       createdAt: state.createdAt,
     };
@@ -274,6 +279,7 @@ export class RoomManager {
     const created: RoomSessionMeta = {
       hostPlayerId: fallbackHostId,
       sessionTokens: {},
+      playerKeys: {},
       recordedMatch: false,
     };
     this.meta.set(normalized, created);
@@ -298,6 +304,7 @@ export class RoomManager {
 
   async createRoom(payload: {
     playerName: string;
+    playerKey?: string;
     config?: Partial<RoomConfig>;
     token?: string;
     color?: string;
@@ -335,9 +342,15 @@ export class RoomManager {
       startInLobby: true,
     });
 
+    const playerKeys: Record<string, string> = {};
+    if (payload.playerKey || config.isPublic) {
+      playerKeys[playerId] = normalizePlayerKey(payload.playerKey, cleanName);
+    }
+
     const roomMeta: RoomSessionMeta = {
       hostPlayerId: playerId,
       sessionTokens: { [playerId]: sessionToken },
+      playerKeys,
       recordedMatch: false,
     };
     this.meta.set(roomCode, roomMeta);
@@ -354,9 +367,106 @@ export class RoomManager {
     };
   }
 
+  async createPublicMatchRoom(
+    participants: ReadonlyArray<{
+      playerName: string;
+      playerKey: string;
+      token?: string;
+      color?: string;
+    }>,
+  ): Promise<{
+    roomId: string;
+    roomCode: string;
+    state: GameState;
+    players: Array<{ playerId: string; sessionToken: string; playerKey: string }>;
+  }> {
+    const existing = new Set(await this.store.listRoomCodes());
+    const roomCode = this.generateRoomCode(existing);
+    const roomId = `room_${randomUUID()}`;
+    const config = this.buildRoomConfig({
+      ...FAST_ROOM_CONFIG,
+      maxPlayers: Math.max(MIN_PLAYERS, Math.min(MAX_PLAYERS, participants.length)),
+      fastMode: true,
+      isPublic: true,
+    });
+
+    const usedColors = new Set<string>();
+    const usedTokens = new Set<string>();
+    const sessionTokens: Record<string, string> = {};
+    const playerKeys: Record<string, string> = {};
+    const playerInputs: Array<{
+      id: string;
+      name: string;
+      color: string;
+      token: string;
+      isBot: boolean;
+      isConnected: boolean;
+    }> = [];
+    const createdPlayers: Array<{ playerId: string; sessionToken: string; playerKey: string }> = [];
+
+    participants.forEach((participant, idx) => {
+      const playerId = `p_${randomUUID().slice(0, 8)}`;
+      const sessionToken = randomBytes(24).toString('hex');
+      const cleanName = participant.playerName.trim().slice(0, 24) || `Jugador ${idx + 1}`;
+      const playerKey = normalizePlayerKey(participant.playerKey, cleanName);
+
+      const color =
+        participant.color && !usedColors.has(participant.color)
+          ? participant.color
+          : (PLAYER_COLORS.find((c) => !usedColors.has(c)) ??
+            PLAYER_COLORS[idx % PLAYER_COLORS.length]!);
+      const token =
+        participant.token && !usedTokens.has(participant.token)
+          ? participant.token
+          : (PLAYER_TOKENS.find((t) => !usedTokens.has(t)) ??
+            PLAYER_TOKENS[idx % PLAYER_TOKENS.length]!);
+
+      usedColors.add(color);
+      usedTokens.add(token);
+      sessionTokens[playerId] = sessionToken;
+      playerKeys[playerId] = playerKey;
+
+      playerInputs.push({
+        id: playerId,
+        name: cleanName,
+        color,
+        token,
+        isBot: false,
+        isConnected: true,
+      });
+      createdPlayers.push({ playerId, sessionToken, playerKey });
+    });
+
+    const now = Date.now();
+    const state = createGameState({
+      roomId,
+      roomCode,
+      players: playerInputs,
+      config,
+      now,
+      startInLobby: false,
+    });
+
+    const roomMeta: RoomSessionMeta = {
+      hostPlayerId: createdPlayers[0]?.playerId ?? '',
+      sessionTokens,
+      playerKeys,
+      recordedMatch: false,
+    };
+    this.meta.set(roomCode, roomMeta);
+
+    await Promise.all([
+      this.store.set(roomCode, state),
+      this.store.setMeta(roomCode, roomMeta),
+    ]);
+
+    return { roomId, roomCode, state, players: createdPlayers };
+  }
+
   async joinRoom(payload: {
     roomCode: string;
     playerName: string;
+    playerKey?: string;
     sessionToken?: string;
     token?: string;
     color?: string;
@@ -461,6 +571,10 @@ export class RoomManager {
     state.updatedAt = now;
 
     roomMeta.sessionTokens[playerId] = sessionToken;
+    if (payload.playerKey || state.config.isPublic) {
+      roomMeta.playerKeys ??= {};
+      roomMeta.playerKeys[playerId] = normalizePlayerKey(payload.playerKey, cleanName);
+    }
     await Promise.all([
       this.store.set(roomCode, state),
       this.store.setMeta(roomCode, roomMeta),
@@ -890,6 +1004,7 @@ export class RoomManager {
       placement: idx + 1,
     }));
 
+    const endedAt = Date.now();
     try {
       await this.history.recordMatchResult({
         matchId: state.roomId,
@@ -900,9 +1015,61 @@ export class RoomManager {
         turns: state.turnNumber,
         fastMode: state.config.fastMode,
         startedAt: state.createdAt,
-        endedAt: Date.now(),
+        endedAt,
         players,
       });
+
+      if (state.config.isPublic) {
+        const seenKeys = new Set<string>();
+        const ratedParticipants: Array<{
+          playerKey: string;
+          displayName: string;
+          placement: number;
+        }> = [];
+
+        rankings.forEach((entry, idx) => {
+          const explicitKey = roomMeta.playerKeys?.[entry.player.id];
+          const playerKey =
+            explicitKey ??
+            (!entry.player.isBot ? normalizePlayerKey(undefined, entry.player.name) : null);
+          if (!playerKey || seenKeys.has(playerKey)) return;
+          seenKeys.add(playerKey);
+          ratedParticipants.push({
+            playerKey,
+            displayName: entry.player.name,
+            placement: idx + 1,
+          });
+        });
+
+        if (ratedParticipants.length >= 2) {
+          const existingRatings = await this.history.getPlayerRatings(
+            ratedParticipants.map((p) => p.playerKey),
+          );
+          const eloUpdates = calculateMultiplayerElo(
+            ratedParticipants.map((p) => ({
+              id: p.playerKey,
+              rating: existingRatings[p.playerKey]?.elo ?? DEFAULT_ELO,
+              placement: p.placement,
+            })),
+          );
+          const updateMap = new Map(eloUpdates.map((u) => [u.id, u]));
+
+          const nextEntries: LeaderboardEntry[] = ratedParticipants.map((p) => {
+            const prev = existingRatings[p.playerKey];
+            const update = updateMap.get(p.playerKey);
+            return {
+              playerKey: p.playerKey,
+              displayName: p.displayName,
+              elo: update?.newRating ?? prev?.elo ?? DEFAULT_ELO,
+              matchesPlayed: (prev?.matchesPlayed ?? 0) + 1,
+              wins: (prev?.wins ?? 0) + (p.placement === 1 ? 1 : 0),
+              updatedAt: endedAt,
+            };
+          });
+
+          await this.history.upsertPlayerRatings(nextEntries);
+        }
+      }
     } catch {
       roomMeta.recordedMatch = false;
       await this.store.setMeta(state.roomCode, roomMeta).catch(() => {});
