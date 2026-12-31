@@ -1090,4 +1090,35 @@ describe('@metropolis/server integration', () => {
       wins: 0,
     });
   });
+
+  it('creates tournament rooms with sanitized global event and elimination intervals', async () => {
+    const { baseUrl } = await bootServer();
+    const host = await connectClient(baseUrl);
+
+    const createAck = await emitWithAck<{
+      roomCode: string;
+      state: GameState;
+    }>(host, 'room:create', {
+      playerName: 'TorneoHost',
+      config: {
+        tournamentMode: true,
+        globalEventsEveryRounds: 3,
+        tournamentEliminationEveryRounds: -5,
+      },
+    });
+
+    expect(createAck.ok).toBe(true);
+    if (!createAck.ok) return;
+
+    expect(createAck.data.state.config.tournamentMode).toBe(true);
+    expect(createAck.data.state.config.globalEventsEveryRounds).toBe(3);
+    // Negative elimination interval falls back safely to default (5)
+    expect(createAck.data.state.config.tournamentEliminationEveryRounds).toBe(5);
+
+    const summaryRes = await fetch(`${baseUrl}/api/rooms/${createAck.data.roomCode}`);
+    expect(summaryRes.status).toBe(200);
+    const summary = await summaryRes.json();
+    expect(summary.tournamentMode).toBe(true);
+    expect(summary.globalEventsEveryRounds).toBe(3);
+  });
 });

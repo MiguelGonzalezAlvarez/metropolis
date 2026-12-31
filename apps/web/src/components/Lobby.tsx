@@ -74,6 +74,8 @@ export function Lobby({
   const [maxPlayers, setMaxPlayers] = useState(4);
   const [maxRounds, setMaxRounds] = useState<string>('25');
   const [inflationEnabled, setInflationEnabled] = useState(true);
+  const [globalEventsEvery, setGlobalEventsEvery] = useState<string>('off');
+  const [tournamentMode, setTournamentMode] = useState(false);
   const [offlineBots, setOfflineBots] = useState(3);
   const [publicPlayers, setPublicPlayers] = useState(2);
   const [copied, setCopied] = useState(false);
@@ -112,6 +114,9 @@ export function Lobby({
     maxPlayers,
     maxRounds: maxRounds === 'none' ? null : Number(maxRounds) || 25,
     inflationEnabled,
+    globalEventsEveryRounds:
+      globalEventsEvery === 'off' ? null : Number(globalEventsEvery) || 4,
+    tournamentMode,
   });
 
   const handleCopyCode = async () => {
@@ -165,6 +170,16 @@ export function Lobby({
             <span className="chip">
               {state.config.inflationEveryRounds ? 'Inflación activa' : 'Sin inflación'}
             </span>
+            {Boolean(state.config.globalEventsEveryRounds) && (
+              <span className="chip">
+                Eventos c/{state.config.globalEventsEveryRounds}r
+              </span>
+            )}
+            {state.config.tournamentMode && (
+              <span className="chip chip-tournament">
+                Modo Torneo (elim. c/{state.config.tournamentEliminationEveryRounds ?? 5}r)
+              </span>
+            )}
           </div>
 
           <div className="slots-list">
@@ -527,6 +542,22 @@ export function Lobby({
                 <option value="none">Ilimitadas</option>
               </select>
             </div>
+            <div className="form-group">
+              <label htmlFor="global-events" className="label-xs">
+                Eventos globales
+              </label>
+              <select
+                id="global-events"
+                className="select"
+                value={globalEventsEvery}
+                onChange={(e) => setGlobalEventsEvery(e.target.value)}
+              >
+                <option value="off">Desactivados</option>
+                <option value="3">Cada 3 rondas</option>
+                <option value="4">Cada 4 rondas</option>
+                <option value="5">Cada 5 rondas</option>
+              </select>
+            </div>
           </div>
 
           <label className="checkbox-row">
@@ -536,6 +567,21 @@ export function Lobby({
               onChange={(e) => setInflationEnabled(e.target.checked)}
             />
             <span>Inflación progresiva en alquileres</span>
+          </label>
+
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={tournamentMode}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setTournamentMode(checked);
+                if (checked && globalEventsEvery === 'off') {
+                  setGlobalEventsEvery('4');
+                }
+              }}
+            />
+            <span>Modo Torneo (eliminación cada 5 rondas)</span>
           </label>
 
           <button

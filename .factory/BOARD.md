@@ -1,7 +1,6 @@
 # Metrópolis — Factory Work Board
 
 ## Intake
-- `[P2]` Modo torneo con eliminación y reglas avanzadas de eventos globales cada X rondas (Phase 2)
 - `[P2]` Modo asíncrono con turnos de 24h y notificaciones Push (Phase 2)
 - `[P2]` Sistema de repetición de partidas (Replays) desde log de eventos (Phase 2)
 - `[P3]` Tienda cosmética (skins de tablero, fichas, dados) y poderes asimétricos por personaje (Phase 3)
@@ -17,7 +16,7 @@
 *(empty)*
 
 ## Review
-*(empty)*
+- `[P2]` #7 **Modo torneo con eliminación y eventos globales cada X rondas** — Run log: [2026-12-31-issue-7-tournament-global-events.md](runs/2026-12-31-issue-7-tournament-global-events.md)
 
 ## Done
 - `[P2]` #6 **Matchmaking público con sistema de ELO / Ranking** — Deterministic multi-player Elo (`@metropolis/engine`), 2–4 player Fast-mode public matchmaking queue with auto-start (`@metropolis/server`), PostgreSQL + in-memory rating persistence (`GET /api/leaderboard`), and minimal Lobby matchmaking + Ranking ELO view (`@metropolis/web`). Run log: [2026-12-30-issue-6-public-matchmaking-elo.md](runs/2026-12-30-issue-6-public-matchmaking-elo.md) (PR [#17](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/17), `5A: APPROVED`, `5B: MERGE_APPROVED`)

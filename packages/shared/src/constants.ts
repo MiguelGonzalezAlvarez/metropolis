@@ -1,4 +1,4 @@
-import type { QuickEmote, RoomConfig } from './types.js';
+import type { GlobalMarketEventDefinition, QuickEmote, RoomConfig } from './types.js';
 import { AUDIT_BAIL_AMOUNT, SALARY_AMOUNT } from './board.js';
 
 export const MIN_PLAYERS = 2;
@@ -17,6 +17,42 @@ export const MIN_ELO = 100;
 export const ELO_K_FACTOR = 32;
 export const MATCHMAKING_MIN_PLAYERS = 2;
 export const MATCHMAKING_MAX_PLAYERS = 4;
+export const DEFAULT_GLOBAL_EVENTS_EVERY_ROUNDS = 4;
+export const DEFAULT_TOURNAMENT_ELIMINATION_ROUNDS = 5;
+
+export const GLOBAL_MARKET_EVENTS: readonly GlobalMarketEventDefinition[] = [
+  {
+    id: 'economic_boom',
+    title: 'Auge Metropolitano',
+    description: 'Dividendo urbano de +100 CR por participante activo y alquileres al +15%.',
+    cashBonusPerPlayer: 100,
+    rentMultiplier: 1.15,
+    transitRentMultiplier: 1.15,
+  },
+  {
+    id: 'municipal_rebate',
+    title: 'Reembolso Municipal',
+    description: 'Bonificación de +35 CR por cada propiedad activa sin hipotecar.',
+    rebatePerUnmortgagedProperty: 35,
+    rentMultiplier: 1,
+    transitRentMultiplier: 1,
+  },
+  {
+    id: 'transit_surcharge',
+    title: 'Sobrecargo de Transporte',
+    description: 'Las tarifas de Nodos de Transporte y Servicios suben un +50% este ciclo.',
+    rentMultiplier: 1,
+    transitRentMultiplier: 1.5,
+  },
+  {
+    id: 'civic_stimulus',
+    title: 'Estímulo Cívico',
+    description: 'Subsidio de +60 CR por participante activo y alivio del 15% en alquileres urbanos.',
+    cashBonusPerPlayer: 60,
+    rentMultiplier: 0.85,
+    transitRentMultiplier: 0.85,
+  },
+];
 
 export const DEFAULT_ROOM_CONFIG: RoomConfig = {
   startingBalance: 1500,
@@ -25,6 +61,9 @@ export const DEFAULT_ROOM_CONFIG: RoomConfig = {
   maxRounds: null,
   inflationEveryRounds: 8,
   inflationStepRate: 0.1,
+  globalEventsEveryRounds: null,
+  tournamentMode: false,
+  tournamentEliminationEveryRounds: null,
   turnTimeoutMs: DEFAULT_TURN_TIMEOUT_MS,
   auctionTimeoutMs: DEFAULT_AUCTION_TIMEOUT_MS,
   reconnectGraceMs: RECONNECT_GRACE_MS,
@@ -39,6 +78,9 @@ export const FAST_ROOM_CONFIG: RoomConfig = {
   maxRounds: 20,
   inflationEveryRounds: 5,
   inflationStepRate: 0.15,
+  globalEventsEveryRounds: null,
+  tournamentMode: false,
+  tournamentEliminationEveryRounds: null,
   turnTimeoutMs: 30_000,
   auctionTimeoutMs: 12_000,
   reconnectGraceMs: RECONNECT_GRACE_MS,
