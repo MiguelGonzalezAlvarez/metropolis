@@ -905,7 +905,19 @@ body,
   z-index: 50;
 }
 
+.modal-backdrop-dismiss {
+  position: fixed;
+  inset: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  cursor: default;
+}
+
 .modal-card {
+  position: relative;
+  z-index: 1;
   width: 100%;
   max-width: 390px;
   max-height: 90dvh;

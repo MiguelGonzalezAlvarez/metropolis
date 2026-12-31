@@ -53,7 +53,7 @@ services:
   #   environment:
   #     PORT: 3001
   #     REDIS_URL: redis://redis:6379
-  #     DATABASE_URL: postgresql://metropolis:metropolis@postgres:5432/metropolis
+  #     DATABASE_URL: postgresql://${POSTGRES_USER:-metropolis}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-metropolis}
   #     CORS_ORIGIN: http://localhost:5173
   #   ports:
   #     - "3001:3001"

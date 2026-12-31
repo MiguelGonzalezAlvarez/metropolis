@@ -307,13 +307,18 @@ export function TileInspector({ state, tileIndex, playerId, onClose, onAction }:
   const sellCheck = playerId ? canSellModule(state, playerId, tileIndex) : { ok: false };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop">
+      <button
+        type="button"
+        className="modal-backdrop-dismiss"
+        aria-label="Cerrar diálogo"
+        onClick={onClose}
+      />
       <div
         className="modal-card modal-compact"
         role="dialog"
         aria-modal="true"
         aria-label={`Detalles de ${tile.name}`}
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="deed-banner" style={{ backgroundColor: tile.color ?? '#334155' }}>
           <div className="deed-top">
@@ -423,8 +428,14 @@ export function AssetsModal({ open, state, playerId, onClose, onAction }: Assets
   const owned = OWNABLE_TILE_INDICES.filter((idx) => state.properties[idx]?.ownerId === playerId);
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" role="dialog" aria-modal="true" aria-label="Gestión de activos" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop">
+      <button
+        type="button"
+        className="modal-backdrop-dismiss"
+        aria-label="Cerrar diálogo"
+        onClick={onClose}
+      />
+      <div className="modal-card" role="dialog" aria-modal="true" aria-label="Gestión de activos">
         <div className="modal-header-simple space-between">
           <span className="row-center"><Building2 size={18} /> <h3>Mis Activos ({owned.length})</h3></span>
           <button type="button" className="btn-icon" onClick={onClose} aria-label="Cerrar"><X size={16} /></button>
@@ -537,8 +548,14 @@ export function TradeModal({ open, state, playerId, onClose, onAction }: TradeMo
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card modal-wide" role="dialog" aria-modal="true" aria-label="Intercambio" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop">
+      <button
+        type="button"
+        className="modal-backdrop-dismiss"
+        aria-label="Cerrar diálogo"
+        onClick={onClose}
+      />
+      <div className="modal-card modal-wide" role="dialog" aria-modal="true" aria-label="Intercambio">
         <div className="modal-header-simple space-between">
           <span className="row-center"><ArrowRightLeft size={18} /> <h3>Intercambio comercial</h3></span>
           <button type="button" className="btn-icon" onClick={onClose} aria-label="Cerrar"><X size={16} /></button>
