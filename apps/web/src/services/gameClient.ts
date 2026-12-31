@@ -155,13 +155,17 @@ function sanitizeSessionToken(value: string, maxLen: number): string {
   return value.replace(/[^A-Za-z0-9_-]/g, '').slice(0, maxLen);
 }
 
+function sanitizePlayerName(value: string): string {
+  return value.replace(/[^A-Za-zÀ-ÿ0-9 _-]/g, '').trim().slice(0, 24) || 'Jugador';
+}
+
 function saveStoredSession(session: StoredSession): void {
   try {
     const sanitized: StoredSession = {
       roomCode: sanitizeSessionToken(session.roomCode, 12).toUpperCase(),
       playerId: sanitizeSessionToken(session.playerId, 64),
       token: sanitizeSessionToken(session.token, 128),
-      playerName: session.playerName.trim().slice(0, 24),
+      playerName: sanitizePlayerName(session.playerName),
       savedAt: Number.isFinite(session.savedAt) ? session.savedAt : Date.now(),
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
