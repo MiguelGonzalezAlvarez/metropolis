@@ -10,6 +10,8 @@ import {
   LogOut,
   KeyRound,
   Landmark,
+  Sparkles,
+  Trophy,
 } from 'lucide-react';
 import {
   QUICK_EMOTES,
@@ -95,6 +97,11 @@ export function Hud({
               <WifiOff size={13} /> RECONECTANDO
             </span>
           )}
+          {state.config.tournamentMode && (
+            <span className="pill pill-tournament" title="Modo Torneo con eliminación">
+              <Trophy size={12} /> TORNEO
+            </span>
+          )}
           <span className="turn-indicator">
             Turno: <strong>{activePlayer?.name ?? '—'}</strong>
           </span>
@@ -114,6 +121,20 @@ export function Hud({
             />
           </div>
           <span className="timer-text">{secondsLeft}s</span>
+        </div>
+      )}
+
+      {/* Active Global Market Event Banner */}
+      {state.activeGlobalEvent && state.phase !== 'game_over' && (
+        <div className="global-event-banner" role="status">
+          <div className="global-event-head">
+            <span className="global-event-title">
+              <Sparkles size={13} />
+              {state.activeGlobalEvent.title}
+            </span>
+            <span className="muted-xs">Hasta r.{state.activeGlobalEvent.expiresAtRound}</span>
+          </div>
+          <p className="global-event-desc">{state.activeGlobalEvent.description}</p>
         </div>
       )}
 

@@ -67,6 +67,17 @@ export function calculateRent(
     return 0;
   }
 
+  let globalMultiplier = 1;
+  if (state.activeGlobalEvent) {
+    if (tile.type === 'transit' || tile.type === 'utility') {
+      if (state.activeGlobalEvent.transitRentMultiplier > 0) {
+        globalMultiplier = state.activeGlobalEvent.transitRentMultiplier;
+      }
+    } else if (state.activeGlobalEvent.rentMultiplier > 0) {
+      globalMultiplier = state.activeGlobalEvent.rentMultiplier;
+    }
+  }
+
   const inflation = state.inflationRate > 0 ? state.inflationRate : 1;
-  return Math.round(baseRent * inflation);
+  return Math.round(baseRent * inflation * globalMultiplier);
 }

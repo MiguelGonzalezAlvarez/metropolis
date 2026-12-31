@@ -4,7 +4,9 @@ import {
   AUDIT_TILE_INDEX,
   BOARD_SIZE,
   CIVIC_FUND_CARDS,
+  DEFAULT_GLOBAL_EVENTS_EVERY_ROUNDS,
   DEFAULT_ROOM_CONFIG,
+  DEFAULT_TOURNAMENT_ELIMINATION_ROUNDS,
   DISTRICT_TILES,
   MARKET_EVENT_CARDS,
   MAX_AUDIT_TURNS,
@@ -33,6 +35,7 @@ import {
 } from '@metropolis/shared';
 import { calculateRent, ownsFullDistrict } from './rent.js';
 import { createSeededRng, rollDice, shuffleWithRng, type RngFn } from './rng.js';
+import { selectDeterministicGlobalEvent } from './tournament.js';
 
 export interface CreatePlayerInput {
   id: string;
@@ -116,10 +119,23 @@ export function createGameState(options: CreateGameOptions): GameState {
   const seed = options.seed ?? now;
   const rng = createSeededRng(seed);
 
-  const config: RoomConfig = {
+  const baseConfig: RoomConfig = {
     ...DEFAULT_ROOM_CONFIG,
     ...options.config,
   };
+  const config: RoomConfig = baseConfig.tournamentMode
+    ? {
+        ...baseConfig,
+        globalEventsEveryRounds:
+          options.config?.globalEventsEveryRounds === undefined
+            ? DEFAULT_GLOBAL_EVENTS_EVERY_ROUNDS
+            : options.config.globalEventsEveryRounds,
+        tournamentEliminationEveryRounds:
+          options.config?.tournamentEliminationEveryRounds === undefined
+            ? DEFAULT_TOURNAMENT_ELIMINATION_ROUNDS
+            : options.config.tournamentEliminationEveryRounds,
+      }
+    : baseConfig;
 
   const players: Record<string, PlayerState> = {};
   const playerOrder: string[] = [];
@@ -188,6 +204,7 @@ export function createGameState(options: CreateGameOptions): GameState {
     rolledDoublesThisTurn: false,
     mustEndTurn: false,
     inflationRate: 1,
+    activeGlobalEvent: null,
     winnerId: null,
     winReason: null,
     turnStartedAt: now,
@@ -1018,27 +1035,147 @@ function advanceTurn(
       now,
     );
 
-    if (
-      state.config.inflationEveryRounds &&
-      state.round > 1 &&
-      (state.round - 1) % state.config.inflationEveryRounds === 0
-    ) {
-      state.inflationRate = Number(
-        (state.inflationRate + state.config.inflationStepRate).toFixed(2),
-      );
-      pushEvent(
-        state,
-        events,
-        {
-          type: 'inflation_increased',
-          message: `Inflación progresiva aplicada: alquileres y tasas ×${state.inflationRate.toFixed(2)}.`,
-          payload: { inflationRate: state.inflationRate },
-        },
-        now,
-      );
+    if (state.activeGlobalEvent && state.round >= state.activeGlobalEvent.expiresAtRound) {
+      state.activeGlobalEvent = null;
     }
 
-    if (state.config.maxRounds && state.round > state.config.maxRounds) {
+    const reachedMaxRounds = Boolean(state.config.maxRounds && state.round > state.config.maxRounds);
+
+    if (!reachedMaxRounds) {
+      const globalInterval = state.config.globalEventsEveryRounds ?? null;
+      if (
+        globalInterval &&
+        globalInterval > 0 &&
+        state.round > 1 &&
+        (state.round - 1) % globalInterval === 0
+      ) {
+        const def = selectDeterministicGlobalEvent(state.seed, state.round);
+        const alive = activePlayerIds(state);
+        if (def.cashBonusPerPlayer && def.cashBonusPerPlayer > 0) {
+          for (const pid of alive) {
+            const p = state.players[pid];
+            if (p) p.balance += def.cashBonusPerPlayer;
+          }
+        }
+        if (def.rebatePerUnmortgagedProperty && def.rebatePerUnmortgagedProperty > 0) {
+          for (const pid of alive) {
+            const p = state.players[pid];
+            if (!p) continue;
+            const ownedActiveCount = Object.values(state.properties).filter(
+              (prop) => prop.ownerId === pid && !prop.mortgaged,
+            ).length;
+            p.balance += ownedActiveCount * def.rebatePerUnmortgagedProperty;
+          }
+        }
+        state.activeGlobalEvent = {
+          type: def.id,
+          title: def.title,
+          description: def.description,
+          triggeredAtRound: state.round,
+          expiresAtRound: state.round + globalInterval,
+          rentMultiplier: def.rentMultiplier ?? 1,
+          transitRentMultiplier: def.transitRentMultiplier ?? 1,
+        };
+        pushEvent(
+          state,
+          events,
+          {
+            type: 'global_event_triggered',
+            message: `Evento global: ${def.title} — ${def.description}`,
+            payload: {
+              eventType: def.id,
+              round: state.round,
+              expiresAtRound: state.round + globalInterval,
+              rentMultiplier: state.activeGlobalEvent.rentMultiplier,
+              transitRentMultiplier: state.activeGlobalEvent.transitRentMultiplier,
+            },
+          },
+          now,
+        );
+      }
+
+      const elimInterval = state.config.tournamentMode
+        ? state.config.tournamentEliminationEveryRounds === undefined
+          ? DEFAULT_TOURNAMENT_ELIMINATION_ROUNDS
+          : state.config.tournamentEliminationEveryRounds
+        : null;
+      if (
+        elimInterval &&
+        elimInterval > 0 &&
+        state.round > 1 &&
+        (state.round - 1) % elimInterval === 0
+      ) {
+        const alive = activePlayerIds(state);
+        if (alive.length > 1) {
+          let targetId = alive[0]!;
+          let lowestWorth = Infinity;
+          let lowestBalance = Infinity;
+          for (const pid of alive) {
+            const worth = calculateNetWorth(state, pid);
+            const bal = state.players[pid]?.balance ?? 0;
+            if (worth < lowestWorth || (worth === lowestWorth && bal <= lowestBalance)) {
+              lowestWorth = worth;
+              lowestBalance = bal;
+              targetId = pid;
+            }
+          }
+          const eliminated = state.players[targetId]!;
+          forfeitPlayerAssets(state, eliminated, null);
+          pushEvent(
+            state,
+            events,
+            {
+              type: 'tournament_eliminated',
+              playerId: eliminated.id,
+              message: `Eliminación de torneo (ronda ${state.round}): ${eliminated.name} queda eliminado con ${lowestWorth} CR de patrimonio.`,
+              payload: {
+                round: state.round,
+                netWorth: lowestWorth,
+              },
+            },
+            now,
+          );
+
+          if (checkGameOverByLastStanding(state, events, now)) {
+            return;
+          }
+
+          const currentActiveId = state.playerOrder[state.activePlayerIndex];
+          if (!currentActiveId || state.players[currentActiveId]?.isBankrupt) {
+            for (let i = 1; i <= state.playerOrder.length; i += 1) {
+              const cand = (state.activePlayerIndex + i) % state.playerOrder.length;
+              const cid = state.playerOrder[cand]!;
+              if (!state.players[cid]?.isBankrupt) {
+                state.activePlayerIndex = cand;
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (
+        state.config.inflationEveryRounds &&
+        state.round > 1 &&
+        (state.round - 1) % state.config.inflationEveryRounds === 0
+      ) {
+        state.inflationRate = Number(
+          (state.inflationRate + state.config.inflationStepRate).toFixed(2),
+        );
+        pushEvent(
+          state,
+          events,
+          {
+            type: 'inflation_increased',
+            message: `Inflación progresiva aplicada: alquileres y tasas ×${state.inflationRate.toFixed(2)}.`,
+            payload: { inflationRate: state.inflationRate },
+          },
+          now,
+        );
+      }
+    }
+
+    if (reachedMaxRounds) {
       const alive = activePlayerIds(state);
       let bestId = alive[0] ?? null;
       let bestWorth = -Infinity;
@@ -1069,13 +1206,11 @@ function advanceTurn(
   }
 }
 
-function executeBankruptcy(
+function forfeitPlayerAssets(
   state: GameState,
   debtor: PlayerState,
   creditorId: string | null,
-  events: GameEvent[],
-  now: number,
-): void {
+): PlayerState | undefined {
   const bankruptCount = Object.values(state.players).filter((p) => p.isBankrupt).length;
   debtor.isBankrupt = true;
   debtor.bankruptOrder = bankruptCount + 1;
@@ -1104,7 +1239,7 @@ function executeBankruptcy(
     }
   }
 
-  // Cancel any pending trades involving the bankrupt player
+  // Cancel any pending trades involving the bankrupt/eliminated player
   for (const trade of state.trades) {
     if (
       trade.status === 'pending' &&
@@ -1113,6 +1248,18 @@ function executeBankruptcy(
       trade.status = 'cancelled';
     }
   }
+
+  return creditor;
+}
+
+function executeBankruptcy(
+  state: GameState,
+  debtor: PlayerState,
+  creditorId: string | null,
+  events: GameEvent[],
+  now: number,
+): void {
+  const creditor = forfeitPlayerAssets(state, debtor, creditorId);
 
   state.pendingDebt = null;
   state.pendingTileIndex = null;

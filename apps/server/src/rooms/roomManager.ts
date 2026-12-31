@@ -1,7 +1,9 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   DEFAULT_ELO,
+  DEFAULT_GLOBAL_EVENTS_EVERY_ROUNDS,
   DEFAULT_ROOM_CONFIG,
+  DEFAULT_TOURNAMENT_ELIMINATION_ROUNDS,
   FAST_ROOM_CONFIG,
   MAX_PLAYERS,
   MIN_PLAYERS,
@@ -147,6 +149,8 @@ export class RoomManager {
       maxPlayers: state.config.maxPlayers,
       fastMode: state.config.fastMode,
       isPublic: Boolean(state.config.isPublic),
+      tournamentMode: Boolean(state.config.tournamentMode),
+      globalEventsEveryRounds: state.config.globalEventsEveryRounds ?? null,
       round: state.round,
       createdAt: state.createdAt,
     };
@@ -164,16 +168,42 @@ export class RoomManager {
     return randomBytes(3).toString('hex').toUpperCase();
   }
 
+  private normalizeRoundInterval(
+    value: number | null | undefined,
+    fallback: number | null,
+  ): number | null {
+    if (value === null) return null;
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 1) {
+      return Math.min(50, Math.floor(value));
+    }
+    return fallback;
+  }
+
   private buildRoomConfig(override?: Partial<RoomConfig>): RoomConfig {
     const base = override?.fastMode ? FAST_ROOM_CONFIG : DEFAULT_ROOM_CONFIG;
     const maxPlayers = Math.max(
       MIN_PLAYERS,
       Math.min(MAX_PLAYERS, override?.maxPlayers ?? base.maxPlayers),
     );
+    const tournamentMode = Boolean(override?.tournamentMode ?? base.tournamentMode);
+    const globalEventsEveryRounds = this.normalizeRoundInterval(
+      override?.globalEventsEveryRounds,
+      tournamentMode ? DEFAULT_GLOBAL_EVENTS_EVERY_ROUNDS : (base.globalEventsEveryRounds ?? null),
+    );
+    const tournamentEliminationEveryRounds = tournamentMode
+      ? this.normalizeRoundInterval(
+          override?.tournamentEliminationEveryRounds,
+          DEFAULT_TOURNAMENT_ELIMINATION_ROUNDS,
+        )
+      : null;
+
     return {
       ...base,
       ...override,
       maxPlayers,
+      tournamentMode,
+      globalEventsEveryRounds,
+      tournamentEliminationEveryRounds,
       reconnectGraceMs: override?.reconnectGraceMs ?? this.reconnectGraceMs,
     };
   }

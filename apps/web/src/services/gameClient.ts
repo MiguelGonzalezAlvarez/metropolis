@@ -1,6 +1,8 @@
 import { io, type Socket } from 'socket.io-client';
 import {
+  DEFAULT_GLOBAL_EVENTS_EVERY_ROUNDS,
   DEFAULT_ROOM_CONFIG,
+  DEFAULT_TOURNAMENT_ELIMINATION_ROUNDS,
   FAST_ROOM_CONFIG,
   MAX_PLAYERS,
   PLAYER_COLORS,
@@ -64,6 +66,8 @@ export interface CreateRoomParams {
   maxPlayers?: number;
   maxRounds?: number | null;
   inflationEnabled?: boolean;
+  globalEventsEveryRounds?: number | null;
+  tournamentMode?: boolean;
 }
 
 type Listener = (snapshot: GameClientSnapshot) => void;
@@ -165,6 +169,14 @@ export function clearStoredSession(): void {
 
 function buildConfig(params: CreateRoomParams): Partial<RoomConfig> {
   const base = params.fastMode ? FAST_ROOM_CONFIG : DEFAULT_ROOM_CONFIG;
+  const tournamentMode = Boolean(params.tournamentMode);
+  const globalEventsEveryRounds =
+    params.globalEventsEveryRounds === undefined
+      ? tournamentMode
+        ? DEFAULT_GLOBAL_EVENTS_EVERY_ROUNDS
+        : null
+      : params.globalEventsEveryRounds;
+
   return {
     ...base,
     fastMode: Boolean(params.fastMode),
@@ -172,6 +184,11 @@ function buildConfig(params: CreateRoomParams): Partial<RoomConfig> {
     maxRounds: params.maxRounds === undefined ? base.maxRounds : params.maxRounds,
     inflationEveryRounds:
       params.inflationEnabled === false ? null : (base.inflationEveryRounds ?? 8),
+    tournamentMode,
+    globalEventsEveryRounds,
+    tournamentEliminationEveryRounds: tournamentMode
+      ? DEFAULT_TOURNAMENT_ELIMINATION_ROUNDS
+      : null,
   };
 }
 

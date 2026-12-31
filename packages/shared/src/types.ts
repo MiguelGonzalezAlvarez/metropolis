@@ -155,6 +155,72 @@ export type GamePhase =
   | 'free_action'
   | 'game_over';
 
+export type GlobalMarketEventType =
+  | 'economic_boom'
+  | 'municipal_rebate'
+  | 'transit_surcharge'
+  | 'civic_stimulus';
+
+export interface GlobalMarketEventDefinition {
+  readonly id: GlobalMarketEventType;
+  readonly title: string;
+  readonly description: string;
+  readonly cashBonusPerPlayer?: number;
+  readonly rebatePerUnmortgagedProperty?: number;
+  readonly rentMultiplier?: number;
+  readonly transitRentMultiplier?: number;
+}
+
+export interface ActiveGlobalEvent {
+  type: GlobalMarketEventType;
+  title: string;
+  description: string;
+  triggeredAtRound: number;
+  expiresAtRound: number;
+  rentMultiplier: number;
+  transitRentMultiplier: number;
+}
+
+export type TournamentMatchStatus = 'pending' | 'ready' | 'completed';
+
+export interface TournamentParticipant {
+  id: string;
+  name: string;
+  seed: number;
+  eliminatedInRound: number | null;
+}
+
+export interface TournamentMatch {
+  id: string;
+  roundNumber: number;
+  matchNumber: number;
+  participantIds: string[];
+  winnerId: string | null;
+  nextMatchId: string | null;
+  status: TournamentMatchStatus;
+}
+
+export interface TournamentRound {
+  roundNumber: number;
+  label: string;
+  matches: TournamentMatch[];
+}
+
+export interface TournamentState {
+  id: string;
+  name: string;
+  status: 'active' | 'completed';
+  groupSize: number;
+  globalEventsEveryRounds: number | null;
+  eliminationEveryRounds: number | null;
+  seed: number;
+  participants: TournamentParticipant[];
+  rounds: TournamentRound[];
+  championId: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface RoomConfig {
   startingBalance: number;
   salaryAmount: number;
@@ -162,6 +228,9 @@ export interface RoomConfig {
   maxRounds: number | null;
   inflationEveryRounds: number | null;
   inflationStepRate: number;
+  globalEventsEveryRounds?: number | null;
+  tournamentMode?: boolean;
+  tournamentEliminationEveryRounds?: number | null;
   turnTimeoutMs: number;
   auctionTimeoutMs: number;
   reconnectGraceMs: number;
@@ -209,6 +278,8 @@ export interface GameEvent {
     | 'turn_ended'
     | 'round_started'
     | 'inflation_increased'
+    | 'global_event_triggered'
+    | 'tournament_eliminated'
     | 'timeout_enforced'
     | 'emote_sent'
     | 'game_over';
@@ -243,6 +314,7 @@ export interface GameState {
   rolledDoublesThisTurn: boolean;
   mustEndTurn: boolean;
   inflationRate: number;
+  activeGlobalEvent?: ActiveGlobalEvent | null;
   winnerId: string | null;
   winReason: 'last_standing' | 'max_rounds' | null;
   turnStartedAt: number;
@@ -314,6 +386,8 @@ export interface RoomSummary {
   maxPlayers: number;
   fastMode: boolean;
   isPublic?: boolean;
+  tournamentMode?: boolean;
+  globalEventsEveryRounds?: number | null;
   round: number;
   createdAt: number;
 }
