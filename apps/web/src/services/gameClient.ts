@@ -156,7 +156,14 @@ function sanitizeSessionToken(value: string, maxLen: number): string {
 }
 
 function sanitizePlayerName(value: string): string {
-  return value.replace(/[^A-Za-zÀ-ÿ0-9 _-]/g, '').trim().slice(0, 24) || 'Jugador';
+  const cleaned = value
+    .replace(/[^A-Za-z0-9 _\-\u00C0-\u00FF]/g, '')
+    .trim()
+    .slice(0, 24);
+  if (/^[A-Za-z0-9 _\-\u00C0-\u00FF]{1,24}$/.test(cleaned)) {
+    return cleaned;
+  }
+  return 'Jugador';
 }
 
 function saveStoredSession(session: StoredSession): void {
