@@ -1,8 +1,8 @@
 # Run Log: 2026-12-31-issue-7-tournament-global-events
 
-- **Status**: `IN_PROGRESS`
+- **Status**: `COMPLETED`
 - **Owner / Swarm**: Autonomous AI Software Factory (Metrópolis)
-- **Branch / PR**: `factory/2026-12-31-issue-7-tournament-global-events` -> `main` (PR pending)
+- **Branch / PR**: `factory/2026-12-31-issue-7-tournament-global-events` -> `main` (PR #18)
 
 ## 1. Intake
 - Source: GitHub Issue #7 (`[P2] Modo torneo con eliminación y eventos globales cada X rondas`) & `.factory/BOARD.md`.
@@ -70,8 +70,12 @@
   - Round 2 (`APPROVED`): All 3 items fixed and re-verified (`npm run factory:check` PASS, `boardGeometry.test.ts` 3/3 PASS, `node --check` PASS). Authoritative server, pure headless determinism, anti-copyright nomenclature, and edge-case coverage verified.
 
 ## 5B. Final Product & Anti-Bloat Gatekeeper (`gatekeeper-5b`)
-- Verdict: `PENDING`
-- Rationale: *(pending)*
+- Verdict: `MERGE_APPROVED`
+- Rationale:
+  - Delivers full Issue #7 value: deterministic global market events every N rounds (`GLOBAL_MARKET_EVENTS`, `selectDeterministicGlobalEvent`, `calculateRent` multipliers), pure headless bracket/elimination tournament model (`createTournamentBracket`, `recordTournamentMatchResult`, `getTournamentRoomConfig`), in-match elimination checkpoints (`engine.ts` with shared `forfeitPlayerAssets`), server interval sanitization (`RoomManager`), and responsive Lobby/HUD controls (`apps/web`).
+  - Zero new npm dependencies, zero bloat/dead code, and 100% Metrópolis anti-copyright compliance.
+  - Full GitHub Actions CI (`Verify`, `SonarCloud`, `GitGuardian`) green and PR #18 mergeable cleanly.
 
 ## 6. Done
-- Outcome & follow-ups: *(pending)*
+- Outcome & follow-ups:
+  - PR [#18](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/18) (`Closes #7`) verified (`5A: APPROVED`, `5B: MERGE_APPROVED`, CI green) and squash-merged into `main`.
