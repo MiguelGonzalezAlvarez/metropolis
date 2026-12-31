@@ -27,7 +27,11 @@ function parsePositiveInt(value: string | undefined, fallback: number): number {
 }
 
 export function normalizeOrigin(origin: string): string {
-  return origin.trim().replace(/\/+$/, '');
+  let result = origin.trim();
+  while (result.endsWith('/')) {
+    result = result.slice(0, -1);
+  }
+  return result;
 }
 
 export function isProductionEnv(nodeEnv: string | undefined = process.env.NODE_ENV): boolean {

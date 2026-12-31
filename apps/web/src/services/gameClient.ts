@@ -151,9 +151,20 @@ export function loadStoredSession(): StoredSession | null {
   }
 }
 
+function sanitizeSessionToken(value: string, maxLen: number): string {
+  return value.replace(/[^A-Za-z0-9_-]/g, '').slice(0, maxLen);
+}
+
 function saveStoredSession(session: StoredSession): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+    const sanitized: StoredSession = {
+      roomCode: sanitizeSessionToken(session.roomCode, 12).toUpperCase(),
+      playerId: sanitizeSessionToken(session.playerId, 64),
+      token: sanitizeSessionToken(session.token, 128),
+      playerName: session.playerName.trim().slice(0, 24),
+      savedAt: Number.isFinite(session.savedAt) ? session.savedAt : Date.now(),
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
   } catch {
     // Ignore storage quota errors
   }
