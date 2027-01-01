@@ -627,6 +627,13 @@ body,
   border: 1px solid rgba(245, 158, 11, 0.42);
 }
 
+.pill-async,
+.chip-async {
+  background: rgba(56, 189, 248, 0.16);
+  color: #bae6fd;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+}
+
 .global-event-banner {
   padding: 8px 10px;
   border-radius: var(--radius-sm);
@@ -695,6 +702,7 @@ body,
   font-weight: 700;
   color: var(--text-secondary);
   min-width: 28px;
+  white-space: nowrap;
   text-align: right;
 }
 

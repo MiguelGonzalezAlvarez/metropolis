@@ -1,5 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
+  ASYNC_ROOM_TTL_SECONDS,
+  ASYNC_TURN_TIMEOUT_MS,
   DEFAULT_ELO,
   DEFAULT_GLOBAL_EVENTS_EVERY_ROUNDS,
   DEFAULT_ROOM_CONFIG,
@@ -30,7 +32,12 @@ import {
   type RngFn,
 } from '@metropolis/engine';
 import type { Server as SocketIOServer } from 'socket.io';
-import type { GameStore, RoomSessionMeta } from '../store/gameStore.js';
+import {
+  NoopTurnNotificationHook,
+  type TurnNotificationHook,
+  type TurnNotificationPayload,
+} from '../notifications/turnNotifier.js';
+import { ROOM_TTL_SECONDS, type GameStore, type RoomSessionMeta } from '../store/gameStore.js';
 import type { HistoryRepository, MatchPlayerRecord } from '../store/historyRepo.js';
 import { normalizePlayerKey } from './matchmaking.js';
 
@@ -77,6 +84,7 @@ export interface RoomManagerOptions {
   actionRateLimitWindowMs: number;
   actionRateLimitMax: number;
   rng?: RngFn;
+  turnNotifier?: TurnNotificationHook;
 }
 
 export type ManagerResult<T> =
@@ -96,6 +104,7 @@ export class RoomManager {
   private readonly actionRateLimitWindowMs: number;
   private readonly actionRateLimitMax: number;
   private readonly rng: RngFn;
+  private readonly turnNotifier: TurnNotificationHook;
 
   private io: SocketIOServer<Record<string, never>, SocketServerEvents> | null = null;
   private readonly meta = new Map<string, RoomSessionMeta>();
@@ -103,6 +112,7 @@ export class RoomManager {
   private readonly botTimers = new Map<string, NodeJS.Timeout>(); // roomCode
   private readonly rateLimits = new Map<string, RateLimitBucket>(); // socketId
   private tickInterval: NodeJS.Timeout | null = null;
+  private ticking = false;
 
   constructor(options: RoomManagerOptions) {
     this.store = options.store;
@@ -113,6 +123,7 @@ export class RoomManager {
     this.actionRateLimitWindowMs = options.actionRateLimitWindowMs;
     this.actionRateLimitMax = options.actionRateLimitMax;
     this.rng = options.rng ?? Math.random;
+    this.turnNotifier = options.turnNotifier ?? new NoopTurnNotificationHook();
   }
 
   attachIO(io: SocketIOServer<any, SocketServerEvents>): void {
@@ -139,6 +150,18 @@ export class RoomManager {
     return this.buildSummary(state, hostPlayerId);
   }
 
+  private isAsyncConfig(config: Pick<RoomConfig, 'asyncMode' | 'turnTimeoutMs'>): boolean {
+    return Boolean(config.asyncMode) || config.turnTimeoutMs >= ASYNC_TURN_TIMEOUT_MS;
+  }
+
+  private getRoomTtlSeconds(state: GameState): number {
+    if (this.isAsyncConfig(state.config) || state.config.turnTimeoutMs > 3_600_000) {
+      const turnSeconds = Math.ceil(state.config.turnTimeoutMs / 1000);
+      return Math.max(ASYNC_ROOM_TTL_SECONDS, turnSeconds + ROOM_TTL_SECONDS);
+    }
+    return ROOM_TTL_SECONDS;
+  }
+
   private buildSummary(state: GameState, hostPlayerId: string): RoomSummary {
     return {
       roomId: state.roomId,
@@ -148,6 +171,7 @@ export class RoomManager {
       playerCount: state.playerOrder.length,
       maxPlayers: state.config.maxPlayers,
       fastMode: state.config.fastMode,
+      asyncMode: this.isAsyncConfig(state.config),
       isPublic: Boolean(state.config.isPublic),
       tournamentMode: Boolean(state.config.tournamentMode),
       globalEventsEveryRounds: state.config.globalEventsEveryRounds ?? null,
@@ -185,6 +209,20 @@ export class RoomManager {
       MIN_PLAYERS,
       Math.min(MAX_PLAYERS, override?.maxPlayers ?? base.maxPlayers),
     );
+    const requestedTurnTimeout = override?.turnTimeoutMs;
+    const sanitizedTurnTimeout =
+      typeof requestedTurnTimeout === 'number' &&
+      Number.isFinite(requestedTurnTimeout) &&
+      requestedTurnTimeout >= 5_000
+        ? Math.min(ASYNC_TURN_TIMEOUT_MS, Math.floor(requestedTurnTimeout))
+        : undefined;
+    const asyncMode = Boolean(
+      override?.asyncMode ||
+        (sanitizedTurnTimeout !== undefined && sanitizedTurnTimeout >= ASYNC_TURN_TIMEOUT_MS),
+    );
+    const turnTimeoutMs = asyncMode
+      ? ASYNC_TURN_TIMEOUT_MS
+      : (sanitizedTurnTimeout ?? base.turnTimeoutMs);
     const tournamentMode = Boolean(override?.tournamentMode ?? base.tournamentMode);
     const globalEventsEveryRounds = this.normalizeRoundInterval(
       override?.globalEventsEveryRounds,
@@ -201,6 +239,8 @@ export class RoomManager {
       ...base,
       ...override,
       maxPlayers,
+      asyncMode,
+      turnTimeoutMs,
       tournamentMode,
       globalEventsEveryRounds,
       tournamentEliminationEveryRounds,
@@ -385,9 +425,10 @@ export class RoomManager {
     };
     this.meta.set(roomCode, roomMeta);
 
+    const ttl = this.getRoomTtlSeconds(state);
     await Promise.all([
-      this.store.set(roomCode, state),
-      this.store.setMeta(roomCode, roomMeta),
+      this.store.set(roomCode, state, ttl),
+      this.store.setMeta(roomCode, roomMeta, ttl),
     ]);
     this.emitRoomUpdated(state);
 
@@ -485,10 +526,12 @@ export class RoomManager {
     };
     this.meta.set(roomCode, roomMeta);
 
+    const ttl = this.getRoomTtlSeconds(state);
     await Promise.all([
-      this.store.set(roomCode, state),
-      this.store.setMeta(roomCode, roomMeta),
+      this.store.set(roomCode, state, ttl),
+      this.store.setMeta(roomCode, roomMeta, ttl),
     ]);
+    await this.notifyTurnIfHuman(state, roomMeta, 'game_started');
 
     return { roomId, roomCode, state, players: createdPlayers };
   }
@@ -605,9 +648,10 @@ export class RoomManager {
       roomMeta.playerKeys ??= {};
       roomMeta.playerKeys[playerId] = normalizePlayerKey(payload.playerKey, cleanName);
     }
+    const ttl = this.getRoomTtlSeconds(state);
     await Promise.all([
-      this.store.set(roomCode, state),
-      this.store.setMeta(roomCode, roomMeta),
+      this.store.set(roomCode, state, ttl),
+      this.store.setMeta(roomCode, roomMeta, ttl),
     ]);
     this.emitRoomUpdated(state);
 
@@ -680,7 +724,7 @@ export class RoomManager {
     state.version += 1;
     state.updatedAt = now;
 
-    await this.store.set(normalized, state);
+    await this.store.set(normalized, state, this.getRoomTtlSeconds(state));
     this.emitRoomUpdated(state);
 
     return { ok: true, data: { botId, state } };
@@ -713,9 +757,10 @@ export class RoomManager {
     state.version += 1;
     state.updatedAt = Date.now();
 
+    const ttl = this.getRoomTtlSeconds(state);
     await Promise.all([
-      this.store.set(normalized, state),
-      this.store.setMeta(normalized, roomMeta),
+      this.store.set(normalized, state, ttl),
+      this.store.setMeta(normalized, roomMeta, ttl),
     ]);
     this.emitRoomUpdated(state);
 
@@ -753,9 +798,10 @@ export class RoomManager {
 
       state.version += 1;
       state.updatedAt = Date.now();
+      const ttl = this.getRoomTtlSeconds(state);
       await Promise.all([
-        this.store.set(normalized, state),
-        this.store.setMeta(normalized, roomMeta),
+        this.store.set(normalized, state, ttl),
+        this.store.setMeta(normalized, roomMeta, ttl),
       ]);
       this.emitRoomUpdated(state);
       return { ok: true, data: { left: true } };
@@ -809,9 +855,10 @@ export class RoomManager {
     };
     state.events.push(startEvent);
 
-    await this.store.set(normalized, state);
+    await this.store.set(normalized, state, this.getRoomTtlSeconds(state));
     this.emitRoomUpdated(state);
     this.emitGameState(state, [startEvent]);
+    await this.notifyTurnIfHuman(state, roomMeta, 'game_started');
     this.scheduleBotIfNeeded(state);
 
     return { ok: true, data: { state } };
@@ -837,6 +884,7 @@ export class RoomManager {
       return { ok: false, error: 'ROOM_NOT_FOUND', message: 'Sala no encontrada.' };
     }
 
+    const prevActivePlayerId = state.playerOrder[state.activePlayerIndex] ?? null;
     const result = applyAction(state, playerId, action, {
       rng: this.rng,
       now: Date.now(),
@@ -850,7 +898,7 @@ export class RoomManager {
       };
     }
 
-    await this.persistAndBroadcast(result.state, result.events);
+    await this.persistAndBroadcast(result.state, result.events, prevActivePlayerId);
     return {
       ok: true,
       data: { state: result.state, events: result.events },
@@ -905,7 +953,7 @@ export class RoomManager {
     state.version += 1;
     state.updatedAt = Date.now();
 
-    await this.store.set(normalized, state);
+    await this.store.set(normalized, state, this.getRoomTtlSeconds(state));
     this.emitRoomUpdated(state);
     this.emitGameState(state, []);
 
@@ -929,7 +977,7 @@ export class RoomManager {
       player.disconnectedAt = Date.now();
       state.version += 1;
       state.updatedAt = Date.now();
-      await this.store.set(normalized, state);
+      await this.store.set(normalized, state, this.getRoomTtlSeconds(state));
       this.emitRoomUpdated(state);
       return;
     }
@@ -939,8 +987,14 @@ export class RoomManager {
     player.disconnectedAt = now;
     state.version += 1;
     state.updatedAt = now;
-    await this.store.set(normalized, state);
+    await this.store.set(normalized, state, this.getRoomTtlSeconds(state));
     this.emitRoomUpdated(state);
+
+    if (this.isAsyncConfig(state.config)) {
+      // Async 24h turns persist turnDeadlineAt in store; disconnecting does not trigger 120s bot takeover.
+      this.clearDisconnectTimer(normalized, playerId);
+      return;
+    }
 
     // Start reconnect grace window timer; on expiry hand control to AI bot
     this.clearDisconnectTimer(normalized, playerId);
@@ -977,12 +1031,52 @@ export class RoomManager {
     await this.persistAndBroadcast(state, [ev]);
   }
 
-  private async persistAndBroadcast(state: GameState, events: GameEvent[]): Promise<void> {
+  private async notifyTurnIfHuman(
+    state: GameState,
+    roomMeta: RoomSessionMeta | null,
+    reason: 'game_started' | 'turn_handoff',
+  ): Promise<void> {
+    if (state.phase === 'lobby' || state.phase === 'game_over') return;
+    const active = getActivePlayer(state);
+    if (!active || active.isBot || active.isBankrupt) return;
+
+    const asyncMode = this.isAsyncConfig(state.config);
+    const payload: TurnNotificationPayload = {
+      roomId: state.roomId,
+      roomCode: state.roomCode,
+      playerId: active.id,
+      playerKey: roomMeta?.playerKeys?.[active.id],
+      playerName: active.name,
+      round: state.round,
+      turnNumber: state.turnNumber,
+      turnDeadlineAt: state.turnDeadlineAt,
+      asyncMode,
+      isPlayerConnected: active.isConnected,
+      reason,
+      title: `Es tu turno en Metrópolis (${state.roomCode})`,
+      body: asyncMode
+        ? `Ronda ${state.round}: tienes 24h para completar tu turno en la sala ${state.roomCode}.`
+        : `Ronda ${state.round}: te toca jugar en la sala ${state.roomCode}.`,
+    };
+
+    try {
+      await Promise.resolve(this.turnNotifier.notifyTurnStarted(payload));
+    } catch {
+      // Notification failures must never interrupt authoritative game progression.
+    }
+  }
+
+  private async persistAndBroadcast(
+    state: GameState,
+    events: GameEvent[],
+    prevActivePlayerId?: string | null,
+  ): Promise<void> {
     if (state.phase === 'game_over') {
       this.clearRoomTimers(state.roomCode);
     }
-    await Promise.all([
-      this.store.set(state.roomCode, state),
+    const ttl = this.getRoomTtlSeconds(state);
+    const [, roomMeta] = await Promise.all([
+      this.store.set(state.roomCode, state, ttl),
       this.loadMeta(state.roomCode),
     ]);
     this.emitRoomUpdated(state);
@@ -994,6 +1088,15 @@ export class RoomManager {
       return;
     }
 
+    const nextActiveId = state.playerOrder[state.activePlayerIndex] ?? null;
+    if (
+      prevActivePlayerId !== undefined &&
+      nextActiveId &&
+      nextActiveId !== prevActivePlayerId
+    ) {
+      await this.notifyTurnIfHuman(state, roomMeta, 'turn_handoff');
+    }
+
     this.scheduleBotIfNeeded(state);
   }
 
@@ -1001,7 +1104,7 @@ export class RoomManager {
     const roomMeta = await this.getOrCreateMeta(state.roomCode, state.playerOrder[0] ?? '');
     if (roomMeta.recordedMatch) return;
     roomMeta.recordedMatch = true;
-    await this.store.setMeta(state.roomCode, roomMeta);
+    await this.store.setMeta(state.roomCode, roomMeta, this.getRoomTtlSeconds(state));
 
     const rankings = state.playerOrder
       .map((id) => {
@@ -1102,7 +1205,7 @@ export class RoomManager {
       }
     } catch {
       roomMeta.recordedMatch = false;
-      await this.store.setMeta(state.roomCode, roomMeta).catch(() => {});
+      await this.store.setMeta(state.roomCode, roomMeta, this.getRoomTtlSeconds(state)).catch(() => {});
     }
   }
 
@@ -1157,6 +1260,7 @@ export class RoomManager {
       return;
     }
 
+    const prevActivePlayerId = state.playerOrder[state.activePlayerIndex] ?? null;
     const result = applyAction(state, botId, action, {
       rng: this.rng,
       now: Date.now(),
@@ -1165,55 +1269,66 @@ export class RoomManager {
       return;
     }
 
-    await this.persistAndBroadcast(result.state, result.events);
+    await this.persistAndBroadcast(result.state, result.events, prevActivePlayerId);
   }
 
-  private async tickTimers(): Promise<void> {
-    const now = Date.now();
-    const roomCodes = await this.store.listRoomCodes();
+  async tickTimers(now: number = Date.now()): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    try {
+      const roomCodes = await this.store.listRoomCodes();
 
-    for (const code of roomCodes) {
-      const state = await this.store.get(code);
-      if (!state || state.phase === 'lobby' || state.phase === 'game_over') continue;
+      for (const code of roomCodes) {
+        const state = await this.store.get(code);
+        if (!state || state.phase === 'lobby' || state.phase === 'game_over') continue;
 
-      if (state.phase === 'auction' && state.auction) {
-        const remainingMs = Math.max(0, state.auction.expiresAt - now);
-        this.io?.to(code).emit('game:timer', {
-          phase: state.phase,
-          deadlineAt: state.auction.expiresAt,
-          remainingMs,
-        });
+        if (!this.botTimers.has(code)) {
+          this.scheduleBotIfNeeded(state);
+        }
 
-        if (now >= state.auction.expiresAt) {
-          const active = getActivePlayer(state);
-          if (active) {
-            const res = applyAction(state, active.id, { type: 'RESOLVE_AUCTION' }, {
-              rng: this.rng,
-              now,
-            });
+        if (state.phase === 'auction' && state.auction) {
+          const remainingMs = Math.max(0, state.auction.expiresAt - now);
+          this.io?.to(code).emit('game:timer', {
+            phase: state.phase,
+            deadlineAt: state.auction.expiresAt,
+            remainingMs,
+          });
+
+          if (now >= state.auction.expiresAt) {
+            const active = getActivePlayer(state);
+            if (active) {
+              const prevActivePlayerId = state.playerOrder[state.activePlayerIndex] ?? null;
+              const res = applyAction(state, active.id, { type: 'RESOLVE_AUCTION' }, {
+                rng: this.rng,
+                now,
+              });
+              if (res.ok) {
+                await this.persistAndBroadcast(res.state, res.events, prevActivePlayerId);
+              }
+            }
+          }
+          continue;
+        }
+
+        if (state.turnDeadlineAt !== null) {
+          const remainingMs = Math.max(0, state.turnDeadlineAt - now);
+          this.io?.to(code).emit('game:timer', {
+            phase: state.phase,
+            deadlineAt: state.turnDeadlineAt,
+            remainingMs,
+          });
+
+          if (now >= state.turnDeadlineAt) {
+            const prevActivePlayerId = state.playerOrder[state.activePlayerIndex] ?? null;
+            const res = forceTurnTimeout(state, now, this.rng);
             if (res.ok) {
-              await this.persistAndBroadcast(res.state, res.events);
+              await this.persistAndBroadcast(res.state, res.events, prevActivePlayerId);
             }
           }
         }
-        continue;
       }
-
-      if (state.turnDeadlineAt !== null) {
-        const remainingMs = Math.max(0, state.turnDeadlineAt - now);
-        this.io?.to(code).emit('game:timer', {
-          phase: state.phase,
-          deadlineAt: state.turnDeadlineAt,
-          remainingMs,
-        });
-
-        if (now >= state.turnDeadlineAt) {
-          const res = forceTurnTimeout(state, now, this.rng);
-          if (res.ok) {
-            await this.persistAndBroadcast(res.state, res.events);
-          }
-        }
-      }
+    } finally {
+      this.ticking = false;
     }
   }
 

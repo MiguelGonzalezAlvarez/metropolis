@@ -12,8 +12,10 @@ import {
   Landmark,
   Sparkles,
   Trophy,
+  Clock,
 } from 'lucide-react';
 import {
+  ASYNC_TURN_TIMEOUT_MS,
   QUICK_EMOTES,
   type GameAction,
   type GameState,
@@ -22,6 +24,7 @@ import {
 import { calculateNetWorth, getAvailableActions } from '@metropolis/engine';
 import type { ClientMode, EmoteNotification } from '../services/gameClient';
 import { triggerHaptic } from '../utils/haptics';
+import { formatRemainingTime } from '../utils/timeFormat';
 
 interface HudProps {
   state: GameState;
@@ -53,6 +56,9 @@ export function Hud({
   const activePlayer = activeId ? state.players[activeId] : undefined;
   const available = playerId ? getAvailableActions(state, playerId) : [];
 
+  const isAsyncMode = Boolean(
+    state.config.asyncMode || state.config.turnTimeoutMs >= ASYNC_TURN_TIMEOUT_MS,
+  );
   const totalTimeout =
     state.phase === 'auction'
       ? state.config.auctionTimeoutMs
@@ -61,7 +67,7 @@ export function Hud({
     remainingMs !== null && totalTimeout > 0
       ? Math.max(0, Math.min(100, (remainingMs / totalTimeout) * 100))
       : 0;
-  const secondsLeft = remainingMs !== null ? Math.ceil(remainingMs / 1000) : null;
+  const formattedTime = remainingMs !== null ? formatRemainingTime(remainingMs) : null;
 
   const canRoll = available.includes('ROLL_DICE');
   const canEnd = available.includes('END_TURN');
@@ -102,6 +108,11 @@ export function Hud({
               <Trophy size={12} /> TORNEO
             </span>
           )}
+          {isAsyncMode && (
+            <span className="pill pill-async" title="Modo asíncrono con turnos de 24h">
+              <Clock size={12} /> 24H ASYNC
+            </span>
+          )}
           <span className="turn-indicator">
             Turno: <strong>{activePlayer?.name ?? '—'}</strong>
           </span>
@@ -112,15 +123,15 @@ export function Hud({
       </div>
 
       {/* Turn timer bar */}
-      {secondsLeft !== null && state.phase !== 'game_over' && (
-        <div className="timer-wrap" aria-label={`Tiempo restante: ${secondsLeft} segundos`}>
+      {formattedTime !== null && state.phase !== 'game_over' && (
+        <div className="timer-wrap" aria-label={`Tiempo restante: ${formattedTime}`}>
           <div className="timer-track">
             <div
               className={`timer-fill ${pct < 28 ? 'timer-danger' : ''}`}
               style={{ width: `${pct}%` }}
             />
           </div>
-          <span className="timer-text">{secondsLeft}s</span>
+          <span className="timer-text">{formattedTime}</span>
         </div>
       )}
 

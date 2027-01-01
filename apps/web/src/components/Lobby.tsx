@@ -15,10 +15,11 @@ import {
   LogOut,
   ShieldCheck,
 } from 'lucide-react';
-import type {
-  GameState,
-  LeaderboardEntry,
-  MatchmakingQueueStatus,
+import {
+  ASYNC_TURN_TIMEOUT_MS,
+  type GameState,
+  type LeaderboardEntry,
+  type MatchmakingQueueStatus,
 } from '@metropolis/shared';
 import type { CreateRoomParams, StoredSession } from '../services/gameClient';
 import { triggerHaptic } from '../utils/haptics';
@@ -71,6 +72,7 @@ export function Lobby({
   const [playerName, setPlayerName] = useState(storedSession?.playerName ?? 'Arquitecto');
   const [joinCode, setJoinCode] = useState('');
   const [fastMode, setFastMode] = useState(false);
+  const [asyncMode, setAsyncMode] = useState(false);
   const [maxPlayers, setMaxPlayers] = useState(4);
   const [maxRounds, setMaxRounds] = useState<string>('25');
   const [inflationEnabled, setInflationEnabled] = useState(true);
@@ -111,6 +113,7 @@ export function Lobby({
   const buildParams = (): CreateRoomParams => ({
     playerName: playerName.trim() || 'Jugador',
     fastMode,
+    asyncMode,
     maxPlayers,
     maxRounds: maxRounds === 'none' ? null : Number(maxRounds) || 25,
     inflationEnabled,
@@ -179,6 +182,9 @@ export function Lobby({
               <span className="chip chip-tournament">
                 Modo Torneo (elim. c/{state.config.tournamentEliminationEveryRounds ?? 5}r)
               </span>
+            )}
+            {(state.config.asyncMode || state.config.turnTimeoutMs >= ASYNC_TURN_TIMEOUT_MS) && (
+              <span className="chip chip-async">Asíncrono (24h/turno)</span>
             )}
           </div>
 
@@ -582,6 +588,15 @@ export function Lobby({
               }}
             />
             <span>Modo Torneo (eliminación cada 5 rondas)</span>
+          </label>
+
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={asyncMode}
+              onChange={(e) => setAsyncMode(e.target.checked)}
+            />
+            <span>Modo Asíncrono (turnos de 24h)</span>
           </label>
 
           <button

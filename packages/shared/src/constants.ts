@@ -4,6 +4,8 @@ import { AUDIT_BAIL_AMOUNT, SALARY_AMOUNT } from './board.js';
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 6;
 export const DEFAULT_TURN_TIMEOUT_MS = 45_000;
+export const ASYNC_TURN_TIMEOUT_MS = 86_400_000;
+export const ASYNC_ROOM_TTL_SECONDS = 60 * 60 * 24 * 7;
 export const DEFAULT_AUCTION_TIMEOUT_MS = 15_000;
 export const RECONNECT_GRACE_MS = 120_000;
 export const MAX_AUDIT_TURNS = 3;

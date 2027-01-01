@@ -236,6 +236,7 @@ export interface RoomConfig {
   reconnectGraceMs: number;
   maxPlayers: number;
   fastMode: boolean;
+  asyncMode?: boolean;
   isPublic?: boolean;
 }
 
@@ -385,6 +386,7 @@ export interface RoomSummary {
   playerCount: number;
   maxPlayers: number;
   fastMode: boolean;
+  asyncMode?: boolean;
   isPublic?: boolean;
   tournamentMode?: boolean;
   globalEventsEveryRounds?: number | null;
