@@ -1,8 +1,8 @@
 # Run Log: 2027-01-01-issue-8-async-24h-turn-notifications
 
-- **Status**: `REVIEW`
+- **Status**: `COMPLETED`
 - **Owner / Swarm**: Autonomous AI Software Factory (Metrópolis)
-- **Branch / PR**: `factory/2027-01-01-issue-8-async-24h-turn-notifications` -> `main` (pending)
+- **Branch / PR**: `factory/2027-01-01-issue-8-async-24h-turn-notifications` -> `main` (PR #20)
 
 ## 1. Intake
 - Source: GitHub Issue #8 (`[P2] Modo asíncrono con turnos de 24h y hooks de notificaciones Push`) & `.factory/BOARD.md`.
@@ -78,8 +78,12 @@
   - Round 2 (`APPROVED`): All blocking findings and suggestions resolved and re-verified (`npm run factory:check` PASS, `npm test --workspace=@metropolis/web` 6/6 PASS). Authoritative server, security/sanitization, Redis TTL, restart deadline survival, and anti-copyright compliance verified.
 
 ## 5B. Final Product & Anti-Bloat Gatekeeper (`gatekeeper-5b`)
-- Verdict: `PENDING`
-- Rationale: *(pending)*
+- Verdict: `MERGE_APPROVED`
+- Rationale:
+  - Cohesive Phase 2 delivery for Issue #8: `turnTimeoutMs = 86_400_000` (24h async mode), 7-day `ASYNC_ROOM_TTL_SECONDS` across Redis state/metadata and client `StoredSession`, safe disconnect handling without 120s bot takeover, restart-resilient `tickTimers()` deadline enforcement, pluggable `TurnNotificationHook` (`NoopTurnNotificationHook` fallback + optional `WebhookTurnNotificationHook`) with error isolation, and clean Lobby/HUD UI (`formatRemainingTime` + `24H ASYNC` badge).
+  - Zero new npm dependencies, zero bloat/dead code, and 100% Metrópolis anti-copyright compliance.
+  - Full GitHub Actions CI (`Verify`, `SonarCloud`, `GitGuardian`) green on PR #20.
 
 ## 6. Done
-- Outcome & follow-ups: *(pending)*
+- Outcome & follow-ups:
+  - PR [#20](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/20) (`Closes #8`) verified (`5A: APPROVED`, `5B: MERGE_APPROVED`, CI green) and queued for squash-merge into `main`.

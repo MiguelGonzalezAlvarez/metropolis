@@ -12,12 +12,13 @@
 *(empty)*
 
 ## Building
-- `[P2]` #8 **Modo asíncrono con turnos de 24h y hooks de notificaciones Push** — Supporting `turnTimeoutMs = 86_400_000` (24h async mode), persisted deadlines surviving restarts, pluggable `TurnNotificationHook` with zero-infra fallback, and Lobby/HUD async UI. Run log: [2027-01-01-issue-8-async-24h-turn-notifications.md](runs/2027-01-01-issue-8-async-24h-turn-notifications.md)
+*(empty)*
 
 ## Review
 *(empty)*
 
 ## Done
+- `[P2]` #8 **Modo asíncrono con turnos de 24h y hooks de notificaciones Push** — Supports `turnTimeoutMs = 86_400_000` (24h async mode), 7-day `ASYNC_ROOM_TTL_SECONDS` across Redis state/metadata and client `StoredSession`, restart-safe persisted `turnDeadlineAt` enforcement, pluggable `TurnNotificationHook` (`NoopTurnNotificationHook` zero-infra default + `WebhookTurnNotificationHook`) triggered on human game start and turn handoff, and Lobby/HUD async UI (`formatRemainingTime`). Run log: [2027-01-01-issue-8-async-24h-turn-notifications.md](runs/2027-01-01-issue-8-async-24h-turn-notifications.md) (PR [#20](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/20), `5A: APPROVED`, `5B: MERGE_APPROVED`)
 - `[P2]` #7 **Modo torneo con eliminación y eventos globales cada X rondas** — Deterministic global market events every N rounds (`GLOBAL_MARKET_EVENTS`, `selectDeterministicGlobalEvent`, `calculateRent` multipliers), pure headless bracket/elimination tournament model (`createTournamentBracket`, `recordTournamentMatchResult`, `getTournamentRoomConfig`), in-match elimination checkpoints (`@metropolis/engine`), sanitized room config (`@metropolis/server`), and Lobby/HUD controls (`@metropolis/web`). Run log: [2026-12-31-issue-7-tournament-global-events.md](runs/2026-12-31-issue-7-tournament-global-events.md) (PR [#18](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/18), `5A: APPROVED`, `5B: MERGE_APPROVED`)
 - `[P2]` #6 **Matchmaking público con sistema de ELO / Ranking** — Deterministic multi-player Elo (`@metropolis/engine`), 2–4 player Fast-mode public matchmaking queue with auto-start (`@metropolis/server`), PostgreSQL + in-memory rating persistence (`GET /api/leaderboard`), and minimal Lobby matchmaking + Ranking ELO view (`@metropolis/web`). Run log: [2026-12-30-issue-6-public-matchmaking-elo.md](runs/2026-12-30-issue-6-public-matchmaking-elo.md) (PR [#17](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/17), `5A: APPROVED`, `5B: MERGE_APPROVED`)
 - `[P2]` #5 **Cleanup empty branch in BoardCanvas and align PR template verdict labels** — Removed dead branch/unused import in `BoardCanvas.tsx`, extracted pure `boardGeometry.ts` with `node:test` coverage, and aligned PR template verdict labels. Run log: [2026-12-30-issue-5-cleanup-boardcanvas-pr-template.md](runs/2026-12-30-issue-5-cleanup-boardcanvas-pr-template.md) (PR [#16](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/16), `5A: APPROVED`, `5B: MERGE_APPROVED`)
