@@ -8,6 +8,10 @@ import type {
   SocketServerEvents,
 } from '@metropolis/shared';
 import { createCorsOriginPolicy, type ServerConfig } from './config.js';
+import {
+  createTurnNotificationHook,
+  type TurnNotificationHook,
+} from './notifications/turnNotifier.js';
 import { MatchmakingQueue } from './rooms/matchmaking.js';
 import { RoomManager } from './rooms/roomManager.js';
 import { createGameStore, type GameStore } from './store/gameStore.js';
@@ -26,6 +30,7 @@ export interface MetropolisServerInstance {
   store: GameStore;
   history: HistoryRepository;
   roomManager: RoomManager;
+  turnNotifier: TurnNotificationHook;
   close: () => Promise<void>;
 }
 
@@ -33,6 +38,7 @@ export interface CreateServerOptions {
   store?: GameStore;
   history?: HistoryRepository;
   rng?: RngFn;
+  turnNotifier?: TurnNotificationHook;
 }
 
 export function createMetropolisServer(
@@ -41,6 +47,7 @@ export function createMetropolisServer(
 ): MetropolisServerInstance {
   const store = options.store ?? createGameStore(config.redisUrl);
   const history = options.history ?? createHistoryRepository(config.databaseUrl);
+  const turnNotifier = options.turnNotifier ?? createTurnNotificationHook(config.pushWebhookUrl);
   const matchmakingQueue = new MatchmakingQueue();
   const roomManager = new RoomManager({
     store,
@@ -51,6 +58,7 @@ export function createMetropolisServer(
     actionRateLimitWindowMs: config.actionRateLimitWindowMs,
     actionRateLimitMax: config.actionRateLimitMax,
     rng: options.rng,
+    turnNotifier,
   });
 
   const corsPolicy = createCorsOriginPolicy(config.corsOrigin, config.nodeEnv);
@@ -404,5 +412,5 @@ export function createMetropolisServer(
     await Promise.allSettled([store.close(), history.close()]);
   };
 
-  return { app, httpServer, io, store, history, roomManager, close };
+  return { app, httpServer, io, store, history, roomManager, turnNotifier, close };
 }

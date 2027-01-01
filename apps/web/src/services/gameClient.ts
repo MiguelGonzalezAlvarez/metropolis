@@ -1,5 +1,7 @@
 import { io, type Socket } from 'socket.io-client';
 import {
+  ASYNC_ROOM_TTL_SECONDS,
+  ASYNC_TURN_TIMEOUT_MS,
   DEFAULT_GLOBAL_EVENTS_EVERY_ROUNDS,
   DEFAULT_ROOM_CONFIG,
   DEFAULT_TOURNAMENT_ELIMINATION_ROUNDS,
@@ -35,6 +37,7 @@ export interface StoredSession {
   token: string;
   playerName: string;
   savedAt: number;
+  asyncMode?: boolean;
 }
 
 export interface EmoteNotification {
@@ -63,6 +66,7 @@ export interface GameClientSnapshot {
 export interface CreateRoomParams {
   playerName: string;
   fastMode?: boolean;
+  asyncMode?: boolean;
   maxPlayers?: number;
   maxRounds?: number | null;
   inflationEnabled?: boolean;
@@ -133,7 +137,8 @@ export function loadStoredSession(): StoredSession | null {
       typeof parsed.token === 'string' &&
       typeof parsed.savedAt === 'number'
     ) {
-      if (Date.now() - parsed.savedAt > RECONNECT_GRACE_MS) {
+      const maxAgeMs = parsed.asyncMode ? ASYNC_ROOM_TTL_SECONDS * 1000 : RECONNECT_GRACE_MS;
+      if (Date.now() - parsed.savedAt > maxAgeMs) {
         localStorage.removeItem(STORAGE_KEY);
         return null;
       }
@@ -143,6 +148,7 @@ export function loadStoredSession(): StoredSession | null {
         token: parsed.token,
         playerName: typeof parsed.playerName === 'string' ? parsed.playerName : 'Jugador',
         savedAt: parsed.savedAt,
+        asyncMode: typeof parsed.asyncMode === 'boolean' ? parsed.asyncMode : undefined,
       };
     }
     return null;
@@ -174,6 +180,7 @@ function saveStoredSession(session: StoredSession): void {
       token: sanitizeSessionToken(session.token, 128),
       playerName: sanitizePlayerName(session.playerName),
       savedAt: Number.isFinite(session.savedAt) ? session.savedAt : Date.now(),
+      asyncMode: Boolean(session.asyncMode),
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
   } catch {
@@ -191,6 +198,8 @@ export function clearStoredSession(): void {
 
 function buildConfig(params: CreateRoomParams): Partial<RoomConfig> {
   const base = params.fastMode ? FAST_ROOM_CONFIG : DEFAULT_ROOM_CONFIG;
+  const asyncMode = Boolean(params.asyncMode);
+  const turnTimeoutMs = asyncMode ? ASYNC_TURN_TIMEOUT_MS : base.turnTimeoutMs;
   const tournamentMode = Boolean(params.tournamentMode);
   const globalEventsEveryRounds =
     params.globalEventsEveryRounds === undefined
@@ -202,6 +211,8 @@ function buildConfig(params: CreateRoomParams): Partial<RoomConfig> {
   return {
     ...base,
     fastMode: Boolean(params.fastMode),
+    asyncMode,
+    turnTimeoutMs,
     maxPlayers: Math.max(2, Math.min(MAX_PLAYERS, params.maxPlayers ?? MAX_PLAYERS)),
     maxRounds: params.maxRounds === undefined ? base.maxRounds : params.maxRounds,
     inflationEveryRounds:
@@ -492,6 +503,9 @@ export class GameClient {
         token: res.data.sessionToken,
         playerName,
         savedAt: Date.now(),
+        asyncMode: Boolean(
+          res.data.state.config.asyncMode || res.data.state.config.turnTimeoutMs >= ASYNC_TURN_TIMEOUT_MS,
+        ),
       });
 
       this.emit({
@@ -559,6 +573,9 @@ export class GameClient {
         token: res.data.sessionToken,
         playerName,
         savedAt: Date.now(),
+        asyncMode: Boolean(
+          res.data.state.config.asyncMode || res.data.state.config.turnTimeoutMs >= ASYNC_TURN_TIMEOUT_MS,
+        ),
       });
 
       this.emit({
@@ -608,7 +625,13 @@ export class GameClient {
         return false;
       }
 
-      saveStoredSession({ ...stored, savedAt: Date.now() });
+      saveStoredSession({
+        ...stored,
+        savedAt: Date.now(),
+        asyncMode: Boolean(
+          res.data.state.config.asyncMode || res.data.state.config.turnTimeoutMs >= ASYNC_TURN_TIMEOUT_MS,
+        ),
+      });
       this.emit({
         mode: 'online',
         connected: true,

@@ -1,16 +1,18 @@
 import type { AddressInfo } from 'node:net';
 import { io as createClient, type Socket } from 'socket.io-client';
 import { afterEach, describe, expect, it } from 'vitest';
-import type {
-  GameState,
-  LeaderboardEntry,
-  MatchmakingMatchFound,
-  MatchmakingQueueStatus,
-  SocketAck,
-  SocketClientEvents,
-  SocketServerEvents,
+import {
+  ASYNC_ROOM_TTL_SECONDS,
+  ASYNC_TURN_TIMEOUT_MS,
+  type GameState,
+  type LeaderboardEntry,
+  type MatchmakingMatchFound,
+  type MatchmakingQueueStatus,
+  type SocketAck,
+  type SocketClientEvents,
+  type SocketServerEvents,
 } from '@metropolis/shared';
-import { createGameState } from '@metropolis/engine';
+import { createGameState, type RngFn } from '@metropolis/engine';
 import {
   createMetropolisServer,
   type MetropolisServerInstance,
@@ -20,6 +22,11 @@ import {
   loadConfig,
   parseCorsOrigin,
 } from '../src/config.js';
+import {
+  createTurnNotificationHook,
+  type TurnNotificationHook,
+  type TurnNotificationPayload,
+} from '../src/notifications/turnNotifier.js';
 import { MatchmakingQueue } from '../src/rooms/matchmaking.js';
 import { safeTokenCompare } from '../src/rooms/roomManager.js';
 import {
@@ -83,6 +90,8 @@ describe('@metropolis/server integration', () => {
     store?: GameStore;
     corsOrigin?: string | string[];
     nodeEnv?: string;
+    rng?: RngFn;
+    turnNotifier?: TurnNotificationHook;
   }): Promise<{ server: MetropolisServerInstance; baseUrl: string }> {
     const server = createMetropolisServer(
       {
@@ -97,8 +106,9 @@ describe('@metropolis/server integration', () => {
       },
       {
         // Deterministic dice: 1 + 2 = 3 (or 0 => 1)
-        rng: () => 0.1,
+        rng: overrides?.rng ?? (() => 0.1),
         store: overrides?.store,
+        turnNotifier: overrides?.turnNotifier,
       },
     );
 
@@ -1120,5 +1130,295 @@ describe('@metropolis/server integration', () => {
     const summary = await summaryRes.json();
     expect(summary.tournamentMode).toBe(true);
     expect(summary.globalEventsEveryRounds).toBe(3);
+  });
+
+  it('supports 24h async mode (86_400_000ms), extends TTL, skips 120s bot takeover, and survives server restarts via persisted deadlines', async () => {
+    const persistentBacking = new InMemoryGameStore();
+    const recordedTtls: Array<{ kind: 'state' | 'meta'; roomCode: string; ttl?: number }> = [];
+    const trackingStore: GameStore = {
+      kind: persistentBacking.kind,
+      get: (roomCode) => persistentBacking.get(roomCode),
+      set: async (roomCode, state, ttl) => {
+        recordedTtls.push({ kind: 'state', roomCode, ttl });
+        await persistentBacking.set(roomCode, state, ttl);
+      },
+      getMeta: (roomCode) => persistentBacking.getMeta(roomCode),
+      setMeta: async (roomCode, meta, ttl) => {
+        recordedTtls.push({ kind: 'meta', roomCode, ttl });
+        await persistentBacking.setMeta(roomCode, meta, ttl);
+      },
+      delete: (roomCode) => persistentBacking.delete(roomCode),
+      listRoomCodes: () => persistentBacking.listRoomCodes(),
+      close: async () => {},
+    };
+
+    const { server: server1, baseUrl: url1 } = await bootServer({
+      store: trackingStore,
+      reconnectGraceMs: 80,
+      botStepDelayMs: 5000,
+    });
+    const ana1 = await connectClient(url1);
+    const bob1 = await connectClient(url1);
+
+    const createAck = await emitWithAck<{
+      roomCode: string;
+      playerId: string;
+      state: GameState;
+    }>(ana1, 'room:create', {
+      playerName: 'Ana',
+      playerKey: 'usr_ana',
+      config: { asyncMode: true },
+    });
+    expect(createAck.ok).toBe(true);
+    if (!createAck.ok) return;
+
+    const { roomCode, playerId: anaId } = createAck.data;
+    expect(createAck.data.state.config.asyncMode).toBe(true);
+    expect(createAck.data.state.config.turnTimeoutMs).toBe(ASYNC_TURN_TIMEOUT_MS);
+    expect(recordedTtls.some((entry) => (entry.ttl ?? 0) >= ASYNC_ROOM_TTL_SECONDS)).toBe(true);
+
+    const summaryRes = await fetch(`${url1}/api/rooms/${roomCode}`);
+    expect(summaryRes.status).toBe(200);
+    const summary = await summaryRes.json();
+    expect(summary.asyncMode).toBe(true);
+
+    await emitWithAck(bob1, 'room:join', {
+      roomCode,
+      playerName: 'Bob',
+      playerKey: 'usr_bob',
+    });
+
+    const startAck = await emitWithAck<{ state: GameState }>(ana1, 'room:start');
+    expect(startAck.ok).toBe(true);
+    if (!startAck.ok) return;
+
+    const persistedDeadline = startAck.data.state.turnDeadlineAt;
+    expect(persistedDeadline).not.toBeNull();
+    expect(persistedDeadline! - startAck.data.state.turnStartedAt).toBe(ASYNC_TURN_TIMEOUT_MS);
+
+    // Disconnecting in 24h async mode must NOT schedule 120s bot takeover
+    const anaDisconnected = waitForEvent<{ state: GameState }>(
+      bob1,
+      'room:updated',
+      (payload) => payload.state.players[anaId]?.isConnected === false,
+    );
+    ana1.disconnect();
+    await anaDisconnected;
+
+    expect(server1.roomManager.getPendingTimerCounts(roomCode).disconnectTimers).toBe(0);
+    await delay(130);
+    const afterDisconnectGrace = await trackingStore.get(roomCode);
+    expect(afterDisconnectGrace?.players[anaId]?.isBot).toBe(false);
+
+    // Simulate server restart onto a fresh instance sharing the persisted store
+    bob1.disconnect();
+    await activeServers.pop()?.close();
+
+    const { server: server2 } = await bootServer({
+      store: trackingStore,
+      rng: (() => {
+        const faces = [0.05, 0.25]; // 1 + 2 = 3 (no doubles)
+        let idx = 0;
+        return () => faces[idx++ % faces.length]!;
+      })(),
+    });
+
+    // Tick 1 hour after turn start: persisted deadline must remain intact without timing out
+    await server2.roomManager.tickTimers(startAck.data.state.turnStartedAt + 3_600_000);
+    const midTurnState = await trackingStore.get(roomCode);
+    expect(midTurnState?.phase).toBe('awaiting_roll');
+    expect(midTurnState?.turnDeadlineAt).toBe(persistedDeadline);
+
+    // Tick at exact 24h deadline: forceTurnTimeout executes cleanly across restart
+    await server2.roomManager.tickTimers(persistedDeadline!);
+    const afterExpiryState = await trackingStore.get(roomCode);
+    expect(afterExpiryState?.phase).toBe('awaiting_purchase');
+    expect(afterExpiryState?.players[anaId]?.position).toBe(3);
+
+    await persistentBacking.close();
+  });
+
+  it('invokes pluggable TurnNotificationHook on start and turn handoff, skips bots, and isolates hook errors', async () => {
+    const notifications: TurnNotificationPayload[] = [];
+    let shouldFailNext = false;
+
+    const customNotifier: TurnNotificationHook = {
+      kind: 'fcm',
+      async notifyTurnStarted(payload) {
+        if (shouldFailNext) {
+          shouldFailNext = false;
+          throw new Error('FCM gateway temporary error');
+        }
+        notifications.push(payload);
+      },
+    };
+
+    // Default zero-infra fallback is noop
+    expect(createTurnNotificationHook().kind).toBe('noop');
+    expect(createTurnNotificationHook('ftp://invalid').kind).toBe('noop');
+    expect(
+      createTurnNotificationHook(loadConfig({ PUSH_WEBHOOK_URL: 'https://push.example.com/turn' }).pushWebhookUrl).kind,
+    ).toBe('webhook');
+
+    const faces = [0.05, 0.25]; // 1 + 2 = 3 (never doubles)
+    let faceIdx = 0;
+    const { server, baseUrl } = await bootServer({
+      botStepDelayMs: 5000,
+      turnNotifier: customNotifier,
+      rng: () => faces[faceIdx++ % faces.length]!,
+    });
+    expect(server.turnNotifier.kind).toBe('fcm');
+
+    const alice = await connectClient(baseUrl);
+    const bob = await connectClient(baseUrl);
+
+    const createAck = await emitWithAck<{
+      roomCode: string;
+      playerId: string;
+      state: GameState;
+    }>(alice, 'room:create', {
+      playerName: 'Alice',
+      playerKey: 'usr_alice',
+      config: { turnTimeoutMs: ASYNC_TURN_TIMEOUT_MS },
+    });
+    if (!createAck.ok) throw new Error('room:create failed');
+    const roomCode = createAck.data.roomCode;
+    const aliceId = createAck.data.playerId;
+
+    const bobJoin = await emitWithAck<{ playerId: string }>(bob, 'room:join', {
+      roomCode,
+      playerName: 'Bob',
+      playerKey: 'usr_bob',
+    });
+    if (!bobJoin.ok) throw new Error('room:join failed');
+    const bobId = bobJoin.data.playerId;
+
+    await emitWithAck(alice, 'room:add_bot', { name: 'Civic Bot' });
+    await emitWithAck(alice, 'room:start');
+
+    // Game start notifies Alice
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]).toMatchObject({
+      roomCode,
+      playerId: aliceId,
+      playerKey: 'usr_alice',
+      playerName: 'Alice',
+      round: 1,
+      turnNumber: 1,
+      asyncMode: true,
+      isPlayerConnected: true,
+      reason: 'game_started',
+    });
+
+    // Alice rolls & buys property: same turn, must NOT duplicate notification
+    await emitWithAck(alice, 'game:action', { type: 'ROLL_DICE' });
+    await emitWithAck(alice, 'game:action', { type: 'BUY_PROPERTY' });
+    expect(notifications).toHaveLength(1);
+
+    // Alice ends turn -> handoff to Bob triggers notification
+    await emitWithAck(alice, 'game:action', { type: 'END_TURN' });
+    expect(notifications).toHaveLength(2);
+    expect(notifications[1]).toMatchObject({
+      roomCode,
+      playerId: bobId,
+      playerKey: 'usr_bob',
+      playerName: 'Bob',
+      turnNumber: 2,
+      asyncMode: true,
+      reason: 'turn_handoff',
+    });
+
+    // Bob rolls, declines -> resolves auction / moves to free_action, ends turn -> handoff to Bot must NOT notify
+    await emitWithAck(bob, 'game:action', { type: 'ROLL_DICE' });
+    // Tile 3 is now owned by Alice (Bob paid rent and entered free_action)
+    const endBobAck = await emitWithAck<{ state: GameState }>(bob, 'game:action', {
+      type: 'END_TURN',
+    });
+    expect(endBobAck.ok).toBe(true);
+    expect(notifications).toHaveLength(2);
+
+    // Force bot's turn timeout -> bot rolls 3 onto Alice's Tile 3 -> pays rent -> free_action
+    shouldFailNext = true;
+    const stateBeforeBotTimeout = await server.store.get(roomCode);
+    expect(stateBeforeBotTimeout?.turnDeadlineAt).not.toBeNull();
+    await server.roomManager.tickTimers(stateBeforeBotTimeout!.turnDeadlineAt!);
+    const stateAfterBotTimeout = await server.store.get(roomCode);
+    expect(stateAfterBotTimeout?.phase).toBe('free_action');
+    expect(stateAfterBotTimeout?.turnDeadlineAt).not.toBeNull();
+
+    // Finish bot's turn via timeout -> END_TURN hands off to Alice even if hook rejects
+    await server.roomManager.tickTimers(stateAfterBotTimeout!.turnDeadlineAt!);
+
+    const aliceTurnAgain = await server.store.get(roomCode);
+    expect(aliceTurnAgain?.playerOrder[aliceTurnAgain.activePlayerIndex]).toBe(aliceId);
+    // Notice shouldFailNext consumed on handoff error without crashing tickTimers
+    expect(shouldFailNext).toBe(false);
+  });
+
+  it('sanitizes invalid/short turnTimeoutMs values and suppresses turn notifications on doubles bonus rolls and game_over', async () => {
+    const notifications: TurnNotificationPayload[] = [];
+    const { baseUrl } = await bootServer({
+      rng: () => 0.05, // Always doubles (1 + 1 = 2)
+      turnNotifier: {
+        kind: 'web_push',
+        notifyTurnStarted(payload) {
+          notifications.push(payload);
+        },
+      },
+    });
+
+    const host = await connectClient(baseUrl);
+    const guest = await connectClient(baseUrl);
+
+    // Sub-5s / fractional turnTimeoutMs falls back safely to standard 45s default
+    const invalidTimeoutCreate = await emitWithAck<{
+      roomCode: string;
+      state: GameState;
+    }>(host, 'room:create', {
+      playerName: 'Host',
+      config: { turnTimeoutMs: 0.5 },
+    });
+    expect(invalidTimeoutCreate.ok).toBe(true);
+    if (invalidTimeoutCreate.ok) {
+      expect(invalidTimeoutCreate.data.state.config.asyncMode).toBe(false);
+      expect(invalidTimeoutCreate.data.state.config.turnTimeoutMs).toBe(45_000);
+    }
+
+    // Explicit asyncMode: true enforces full 24h turnTimeoutMs even if client passes shorter value
+    const spoofedAsyncCreate = await emitWithAck<{
+      roomCode: string;
+      state: GameState;
+    }>(host, 'room:create', {
+      playerName: 'Host2',
+      config: { asyncMode: true, turnTimeoutMs: 5_000 },
+    });
+    expect(spoofedAsyncCreate.ok).toBe(true);
+    if (!spoofedAsyncCreate.ok) return;
+    expect(spoofedAsyncCreate.data.state.config.asyncMode).toBe(true);
+    expect(spoofedAsyncCreate.data.state.config.turnTimeoutMs).toBe(ASYNC_TURN_TIMEOUT_MS);
+
+    await emitWithAck(guest, 'room:join', {
+      roomCode: spoofedAsyncCreate.data.roomCode,
+      playerName: 'Guest',
+    });
+    await emitWithAck(host, 'room:start');
+    expect(notifications).toHaveLength(1);
+
+    // Doubles roll grants bonus roll to the same player: must NOT emit a duplicate notification
+    const rollAck = await emitWithAck<{ state: GameState }>(host, 'game:action', {
+      type: 'ROLL_DICE',
+    });
+    expect(rollAck.ok).toBe(true);
+    expect(notifications).toHaveLength(1);
+
+    // Transitioning directly to game_over must NOT emit a turn_handoff notification
+    const bankruptAck = await emitWithAck<{ state: GameState }>(host, 'game:action', {
+      type: 'DECLARE_BANKRUPTCY',
+    });
+    expect(bankruptAck.ok).toBe(true);
+    if (bankruptAck.ok) {
+      expect(bankruptAck.data.state.phase).toBe('game_over');
+    }
+    expect(notifications).toHaveLength(1);
   });
 });

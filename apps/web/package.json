@@ -9,7 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/boardGeometry.test.ts"
+    "test": "node --test tests/boardGeometry.test.ts tests/timeFormat.test.ts"
   },
   "dependencies": {
     "@metropolis/engine": "*",

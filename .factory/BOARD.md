@@ -1,7 +1,6 @@
 # Metrópolis — Factory Work Board
 
 ## Intake
-- `[P2]` Modo asíncrono con turnos de 24h y notificaciones Push (Phase 2)
 - `[P2]` Sistema de repetición de partidas (Replays) desde log de eventos (Phase 2)
 - `[P3]` Tienda cosmética (skins de tablero, fichas, dados) y poderes asimétricos por personaje (Phase 3)
 - `[P3]` Chat de voz/texto completo con moderación y sistema de amigos (Phase 3)
@@ -13,7 +12,7 @@
 *(empty)*
 
 ## Building
-*(empty)*
+- `[P2]` #8 **Modo asíncrono con turnos de 24h y hooks de notificaciones Push** — Supporting `turnTimeoutMs = 86_400_000` (24h async mode), persisted deadlines surviving restarts, pluggable `TurnNotificationHook` with zero-infra fallback, and Lobby/HUD async UI. Run log: [2027-01-01-issue-8-async-24h-turn-notifications.md](runs/2027-01-01-issue-8-async-24h-turn-notifications.md)
 
 ## Review
 *(empty)*

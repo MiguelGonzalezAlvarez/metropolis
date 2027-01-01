@@ -11,6 +11,7 @@ export interface ServerConfig {
   timerTickMs: number;
   actionRateLimitWindowMs: number;
   actionRateLimitMax: number;
+  pushWebhookUrl?: string;
 }
 
 export interface CorsOriginPolicy {
@@ -109,5 +110,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     timerTickMs: parsePositiveInt(env.TIMER_TICK_MS, 1000),
     actionRateLimitWindowMs: parsePositiveInt(env.ACTION_RATE_LIMIT_WINDOW_MS, 1000),
     actionRateLimitMax: parsePositiveInt(env.ACTION_RATE_LIMIT_MAX, 12),
+    pushWebhookUrl: env.PUSH_WEBHOOK_URL?.trim() || undefined,
   };
 }
