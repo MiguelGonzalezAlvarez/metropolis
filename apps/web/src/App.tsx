@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo } from 'react';
-import type { GameAction } from '@metropolis/shared';
+import type { GameAction, MatchReplayData } from '@metropolis/shared';
 import {
   gameClient,
   loadStoredSession,
@@ -8,6 +8,7 @@ import {
 import { BoardCanvas } from './components/BoardCanvas';
 import { Lobby } from './components/Lobby';
 import { Hud } from './components/Hud';
+import { ReplayViewer } from './components/ReplayViewer';
 import {
   AssetsModal,
   AuctionModal,
@@ -23,6 +24,9 @@ export function App() {
   const [selectedTile, setSelectedTile] = useState<number | null>(null);
   const [tradeOpen, setTradeOpen] = useState(false);
   const [assetsOpen, setAssetsOpen] = useState(false);
+  const [activeReplay, setActiveReplay] = useState<MatchReplayData | null>(null);
+  const [replayLoading, setReplayLoading] = useState(false);
+  const [replayError, setReplayError] = useState<string | null>(null);
 
   const storedSession = useMemo(() => loadStoredSession(), [snap.state]);
 
@@ -46,9 +50,45 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  useEffect(() => {
+    setReplayError(null);
+  }, [snap.state?.roomId, snap.state?.phase]);
+
   const handleAction = (action: GameAction) => {
     void gameClient.sendAction(action);
   };
+
+  const openReplayFromLobby = async (matchId: string): Promise<void> => {
+    setReplayLoading(true);
+    try {
+      const data = await gameClient.fetchMatchReplay(matchId);
+      setActiveReplay(data);
+    } finally {
+      setReplayLoading(false);
+    }
+  };
+
+  const openReplayFromGameOver = async (matchId: string): Promise<void> => {
+    setReplayLoading(true);
+    setReplayError(null);
+    try {
+      const data = await gameClient.fetchMatchReplay(matchId);
+      setActiveReplay(data);
+    } catch (err) {
+      setReplayError(err instanceof Error ? err.message : 'No se pudo cargar el replay.');
+    } finally {
+      setReplayLoading(false);
+    }
+  };
+
+  if (activeReplay) {
+    return (
+      <ReplayViewer
+        replayData={activeReplay}
+        onClose={() => setActiveReplay(null)}
+      />
+    );
+  }
 
   if (!snap.state || snap.state.phase === 'lobby') {
     return (
@@ -68,6 +108,8 @@ export function App() {
         }
         onLeaveMatchmaking={() => void gameClient.leaveMatchmaking()}
         onFetchLeaderboard={() => gameClient.fetchLeaderboard()}
+        onFetchRecentMatches={() => gameClient.fetchRecentMatches()}
+        onOpenReplay={openReplayFromLobby}
         onStartOffline={(params, bots) => gameClient.startOfflineDemo(params, bots)}
         onReconnect={() => void gameClient.reconnectStored()}
         onAddBot={() => void gameClient.addBot()}
@@ -103,13 +145,21 @@ export function App() {
           setSelectedTile(null);
           setTradeOpen(false);
           setAssetsOpen(false);
+          setReplayError(null);
           gameClient.leaveRoom();
         }}
       />
 
-      {snap.error && (
-        <div className="toast-error" role="alert" onClick={() => gameClient.clearError()}>
-          {snap.error}
+      {(snap.error || replayError) && (
+        <div
+          className="toast-error"
+          role="alert"
+          onClick={() => {
+            gameClient.clearError();
+            setReplayError(null);
+          }}
+        >
+          {snap.error ?? replayError}
         </div>
       )}
 
@@ -160,10 +210,22 @@ export function App() {
 
       <GameOverModal
         state={snap.state}
+        replayLoading={replayLoading}
+        onWatchReplay={
+          snap.mode === 'online'
+            ? () => {
+                const matchId = snap.state?.roomId;
+                if (matchId) {
+                  void openReplayFromGameOver(matchId);
+                }
+              }
+            : undefined
+        }
         onPlayAgain={() => {
           setSelectedTile(null);
           setTradeOpen(false);
           setAssetsOpen(false);
+          setReplayError(null);
           gameClient.leaveRoom();
         }}
       />

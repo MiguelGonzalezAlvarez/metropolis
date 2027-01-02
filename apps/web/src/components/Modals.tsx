@@ -9,6 +9,7 @@ import {
   Check,
   TrendingUp,
   RotateCcw,
+  Film,
 } from 'lucide-react';
 import {
   DISTRICT_LABELS,
@@ -679,9 +680,16 @@ export function TradeModal({ open, state, playerId, onClose, onAction }: TradeMo
 interface GameOverModalProps {
   state: GameState;
   onPlayAgain: () => void;
+  onWatchReplay?: () => void;
+  replayLoading?: boolean;
 }
 
-export function GameOverModal({ state, onPlayAgain }: GameOverModalProps) {
+export function GameOverModal({
+  state,
+  onPlayAgain,
+  onWatchReplay,
+  replayLoading,
+}: GameOverModalProps) {
   if (state.phase !== 'game_over') return null;
 
   const standings = [...state.playerOrder]
@@ -724,6 +732,17 @@ export function GameOverModal({ state, onPlayAgain }: GameOverModalProps) {
               </div>
             ))}
           </div>
+          {onWatchReplay && (
+            <button
+              type="button"
+              className="btn btn-secondary w-full"
+              disabled={replayLoading}
+              onClick={onWatchReplay}
+            >
+              <Film size={16} />
+              {replayLoading ? 'Cargando replay…' : 'Ver Replay'}
+            </button>
+          )}
           <button type="button" className="btn btn-primary w-full" onClick={onPlayAgain}>
             <RotateCcw size={16} />
             Jugar de nuevo

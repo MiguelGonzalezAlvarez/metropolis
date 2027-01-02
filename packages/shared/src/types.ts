@@ -419,6 +419,78 @@ export interface MatchmakingMatchFound {
   state: GameState;
 }
 
+export interface ReplayPlayerSeed {
+  id: string;
+  name: string;
+  color: string;
+  token: string;
+  isBot: boolean;
+}
+
+export interface ReplayStep {
+  seq: number;
+  kind: 'action' | 'timeout';
+  playerId: string;
+  action?: GameAction;
+  now: number;
+  dice?: DiceRoll;
+}
+
+export interface MatchReplayLog {
+  roomId: string;
+  roomCode: string;
+  seed: number;
+  startedAt: number;
+  config: RoomConfig;
+  players: ReplayPlayerSeed[];
+  steps: ReplayStep[];
+}
+
+export interface ReplayFrame {
+  stepIndex: number;
+  step: ReplayStep | null;
+  state: GameState;
+  events: GameEvent[];
+}
+
+export interface MatchReplayData {
+  matchId: string;
+  roomCode: string;
+  winnerId: string | null;
+  winReason: 'last_standing' | 'max_rounds' | null;
+  rounds: number;
+  turns: number;
+  startedAt: number;
+  endedAt: number;
+  replay: MatchReplayLog;
+  frames: ReplayFrame[];
+}
+
+export interface RecentMatchPlayer {
+  playerId: string;
+  displayName: string;
+  isBot: boolean;
+  finalBalance: number;
+  finalNetWorth: number;
+  isBankrupt: boolean;
+  bankruptOrder: number | null;
+  placement: number;
+}
+
+export interface RecentMatchSummary {
+  matchId: string;
+  roomCode: string;
+  winnerId: string | null;
+  winReason: 'last_standing' | 'max_rounds' | null;
+  rounds: number;
+  turns: number;
+  fastMode: boolean;
+  startedAt: number;
+  endedAt: number;
+  players: RecentMatchPlayer[];
+  hasReplay?: boolean;
+}
+
 export interface SocketAckError {
   ok: false;
   error: GameErrorCode | 'ROOM_NOT_FOUND' | 'ROOM_FULL' | 'UNAUTHORIZED';

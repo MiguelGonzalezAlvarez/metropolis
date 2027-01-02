@@ -1199,6 +1199,48 @@ body,
   font-weight: 700;
 }
 
+.lobby-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.replay-match-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pill-replay {
+  background: rgba(139, 92, 246, 0.2);
+  color: #ddd6fe;
+  border: 1px solid rgba(139, 92, 246, 0.45);
+}
+
+.replay-controls-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(30, 41, 59, 0.55);
+  border: 1px solid var(--border-subtle);
+}
+
+.replay-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.replay-scrubber {
+  width: 100%;
+  accent-color: var(--accent-sky);
+  cursor: pointer;
+}
+
 /* ==================== RESPONSIVE BREAKPOINTS ==================== */
 
 @media (max-width: 900px) {

@@ -16,7 +16,7 @@ import { MatchmakingQueue } from './rooms/matchmaking.js';
 import { RoomManager } from './rooms/roomManager.js';
 import { createGameStore, type GameStore } from './store/gameStore.js';
 import { createHistoryRepository, type HistoryRepository } from './store/historyRepo.js';
-import type { RngFn } from '@metropolis/engine';
+import { replayMatch, type RngFn } from '@metropolis/engine';
 
 interface SocketSessionData {
   roomCode?: string;
@@ -151,6 +151,56 @@ export function createMetropolisServer(
       res.status(500).json({
         error: 'HISTORY_ERROR',
         message: err instanceof Error ? err.message : 'No se pudo obtener el historial.',
+      });
+    }
+  });
+
+  app.get('/api/matches/:id/replay', async (req, res) => {
+    const matchId = String(req.params.id ?? '').trim();
+    if (!matchId) {
+      res.status(400).json({ error: 'MATCH_ID_REQUIRED', message: 'Identificador de partida requerido.' });
+      return;
+    }
+
+    try {
+      const [match, replay] = await Promise.all([
+        history.getMatchById(matchId),
+        history.getMatchReplay(matchId),
+      ]);
+
+      if (!match || !replay) {
+        res.status(404).json({
+          error: 'REPLAY_NOT_FOUND',
+          message: `No existe replay registrado para la partida ${matchId}.`,
+        });
+        return;
+      }
+
+      const result = replayMatch(replay);
+      if (!result.ok) {
+        res.status(500).json({
+          error: 'REPLAY_ERROR',
+          message: result.error,
+        });
+        return;
+      }
+
+      res.json({
+        matchId: match.matchId,
+        roomCode: match.roomCode,
+        winnerId: match.winnerId,
+        winReason: match.winReason,
+        rounds: match.rounds,
+        turns: match.turns,
+        startedAt: match.startedAt,
+        endedAt: match.endedAt,
+        replay,
+        frames: result.frames,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: 'REPLAY_ERROR',
+        message: err instanceof Error ? err.message : 'No se pudo reconstruir el replay.',
       });
     }
   });

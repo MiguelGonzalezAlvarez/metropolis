@@ -6,8 +6,10 @@ import {
   ASYNC_TURN_TIMEOUT_MS,
   type GameState,
   type LeaderboardEntry,
+  type MatchReplayData,
   type MatchmakingMatchFound,
   type MatchmakingQueueStatus,
+  type RecentMatchSummary,
   type SocketAck,
   type SocketClientEvents,
   type SocketServerEvents,
@@ -1421,4 +1423,117 @@ describe('@metropolis/server integration', () => {
     }
     expect(notifications).toHaveLength(1);
   });
+
+  it('persists match replay log and reconstructs deterministic frames via GET /api/matches/:id/replay', async () => {
+    const faces = [0.05, 0.25]; // 1 + 2 = 3 (no doubles -> lands on tile 3 Muelle Viejo)
+    let faceIdx = 0;
+    const { baseUrl } = await bootServer({
+      botStepDelayMs: 5000,
+      rng: () => faces[faceIdx++ % faces.length]!,
+    });
+
+    const alice = await connectClient(baseUrl);
+    const bob = await connectClient(baseUrl);
+
+    const createAck = await emitWithAck<{
+      roomId: string;
+      roomCode: string;
+      playerId: string;
+      sessionToken: string;
+    }>(alice, 'room:create', { playerName: 'Alice' });
+    if (!createAck.ok) throw new Error('room:create failed');
+    const { roomId, roomCode, playerId: aliceId, sessionToken: aliceToken } = createAck.data;
+
+    const joinAck = await emitWithAck<{ playerId: string }>(bob, 'room:join', {
+      roomCode,
+      playerName: 'Bob',
+    });
+    if (!joinAck.ok) throw new Error('room:join failed');
+    const bobId = joinAck.data.playerId;
+
+    await emitWithAck(alice, 'room:start');
+
+    // Alice rolls 3 -> buys tile 3 (Muelle Viejo, 80 CR)
+    const r1 = await emitWithAck<{ state: GameState }>(alice, 'game:action', { type: 'ROLL_DICE' });
+    expect(r1.ok).toBe(true);
+    const b1 = await emitWithAck<{ state: GameState }>(alice, 'game:action', { type: 'BUY_PROPERTY' });
+    expect(b1.ok).toBe(true);
+
+    // Simulate reconnect mid-match (version bump must not break deterministic trade replay)
+    alice.disconnect();
+    await delay(20);
+    const aliceReconnected = await connectClient(baseUrl);
+    const recAck = await emitWithAck<{ state: GameState }>(aliceReconnected, 'game:reconnect', {
+      roomCode,
+      playerId: aliceId,
+      sessionToken: aliceToken,
+    });
+    expect(recAck.ok).toBe(true);
+
+    // Propose & accept trade
+    const tradeAck = await emitWithAck<{ state: GameState }>(aliceReconnected, 'game:action', {
+      type: 'PROPOSE_TRADE',
+      toPlayerId: bobId,
+      offeredCash: 0,
+      requestedCash: 100,
+      offeredTiles: [3],
+      requestedTiles: [],
+    });
+    expect(tradeAck.ok).toBe(true);
+    if (!tradeAck.ok) return;
+    const tradeId = tradeAck.data.state.trades[0]!.id;
+
+    const respondAck = await emitWithAck<{ state: GameState }>(bob, 'game:action', {
+      type: 'RESPOND_TRADE',
+      tradeId,
+      accept: true,
+    });
+    expect(respondAck.ok).toBe(true);
+
+    // Alice ends turn, Bob declares bankruptcy -> game_over
+    await emitWithAck(aliceReconnected, 'game:action', { type: 'END_TURN' });
+    const finalAck = await emitWithAck<{ state: GameState }>(bob, 'game:action', {
+      type: 'DECLARE_BANKRUPTCY',
+    });
+    expect(finalAck.ok).toBe(true);
+    if (!finalAck.ok) return;
+    const liveFinal = finalAck.data.state;
+    expect(liveFinal.phase).toBe('game_over');
+    expect(liveFinal.winnerId).toBe(aliceId);
+
+    // Recent matches lists hasReplay: true
+    const recentRes = await fetch(`${baseUrl}/api/matches/recent`);
+    expect(recentRes.status).toBe(200);
+    const recentPayload = (await recentRes.json()) as { matches: RecentMatchSummary[] };
+    const recorded = recentPayload.matches.find((m) => m.matchId === roomId);
+    expect(recorded).toBeDefined();
+    expect(recorded?.hasReplay).toBe(true);
+
+    // GET /api/matches/:id/replay reconstructs exact step-by-step states to final standings
+    const replayRes = await fetch(`${baseUrl}/api/matches/${encodeURIComponent(roomId)}/replay`);
+    expect(replayRes.status).toBe(200);
+    const replayData = (await replayRes.json()) as MatchReplayData;
+    expect(replayData.matchId).toBe(roomId);
+    expect(replayData.roomCode).toBe(roomCode);
+    expect(replayData.winnerId).toBe(aliceId);
+    expect(replayData.replay.steps).toHaveLength(6);
+    expect(replayData.frames).toHaveLength(7); // initial + 6 steps
+
+    // Frame 4 (after RESPOND_TRADE) reflects tile 3 transferred to Bob
+    expect(replayData.frames[4]!.state.properties[3]?.ownerId).toBe(bobId);
+
+    const replayedFinal = replayData.frames[replayData.frames.length - 1]!.state;
+    expect(replayedFinal.phase).toBe('game_over');
+    expect(replayedFinal.winnerId).toBe(liveFinal.winnerId);
+    expect(replayedFinal.winReason).toBe(liveFinal.winReason);
+    expect(replayedFinal.players[aliceId]?.balance).toBe(liveFinal.players[aliceId]?.balance);
+    expect(replayedFinal.players[bobId]?.isBankrupt).toBe(true);
+    expect(replayedFinal.properties[3]?.ownerId).toBe(liveFinal.properties[3]?.ownerId);
+    expect(replayedFinal.properties[3]?.ownerId).toBeNull();
+
+    // Missing replay returns 404
+    const missingRes = await fetch(`${baseUrl}/api/matches/unknown-match-id/replay`);
+    expect(missingRes.status).toBe(404);
+  });
 });
+

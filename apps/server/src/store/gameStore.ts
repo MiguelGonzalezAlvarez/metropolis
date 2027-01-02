@@ -1,4 +1,4 @@
-import type { GameState } from '@metropolis/shared';
+import type { GameState, MatchReplayLog } from '@metropolis/shared';
 import { Redis } from 'ioredis';
 
 export const ROOM_TTL_SECONDS = 60 * 60 * 24; // 24 hours
@@ -10,6 +10,7 @@ export interface RoomSessionMeta {
   sessionTokens: Record<string, string>; // playerId -> sessionToken
   playerKeys?: Record<string, string>; // playerId -> persistent playerKey
   recordedMatch: boolean;
+  replay?: MatchReplayLog;
 }
 
 export interface GameStore {
@@ -169,6 +170,18 @@ export class RedisGameStore implements GameStore {
           }
         }
         result.playerKeys = playerKeys;
+      }
+      if (
+        parsed.replay &&
+        typeof parsed.replay === 'object' &&
+        !Array.isArray(parsed.replay) &&
+        typeof parsed.replay.roomId === 'string' &&
+        typeof parsed.replay.roomCode === 'string' &&
+        typeof parsed.replay.seed === 'number' &&
+        Array.isArray(parsed.replay.players) &&
+        Array.isArray(parsed.replay.steps)
+      ) {
+        result.replay = parsed.replay;
       }
       return result;
     } catch {
