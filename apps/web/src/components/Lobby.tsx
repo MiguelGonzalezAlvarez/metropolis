@@ -3,6 +3,7 @@ import {
   Bot,
   Copy,
   Check,
+  Film,
   Globe,
   Play,
   Plus,
@@ -20,6 +21,7 @@ import {
   type GameState,
   type LeaderboardEntry,
   type MatchmakingQueueStatus,
+  type RecentMatchSummary,
 } from '@metropolis/shared';
 import type { CreateRoomParams, StoredSession } from '../services/gameClient';
 import { triggerHaptic } from '../utils/haptics';
@@ -38,6 +40,8 @@ interface LobbyProps {
   onJoinMatchmaking: (playerName: string, targetPlayers: number) => void;
   onLeaveMatchmaking: () => void;
   onFetchLeaderboard: () => Promise<LeaderboardEntry[]>;
+  onFetchRecentMatches: () => Promise<RecentMatchSummary[]>;
+  onOpenReplay: (matchId: string) => Promise<void>;
   onStartOffline: (params: CreateRoomParams, botCount: number) => void;
   onReconnect: () => void;
   onAddBot: () => void;
@@ -61,6 +65,8 @@ export function Lobby({
   onJoinMatchmaking,
   onLeaveMatchmaking,
   onFetchLeaderboard,
+  onFetchRecentMatches,
+  onOpenReplay,
   onStartOffline,
   onReconnect,
   onAddBot,
@@ -86,6 +92,11 @@ export function Lobby({
   const [rankingLoading, setRankingLoading] = useState(false);
   const [rankingError, setRankingError] = useState<string | null>(null);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [replaysOpen, setReplaysOpen] = useState(false);
+  const [replaysLoading, setReplaysLoading] = useState(false);
+  const [replaysError, setReplaysError] = useState<string | null>(null);
+  const [recentMatches, setRecentMatches] = useState<RecentMatchSummary[]>([]);
+  const [openingMatchId, setOpeningMatchId] = useState<string | null>(null);
 
   const loadRanking = async () => {
     setRankingLoading(true);
@@ -106,7 +117,46 @@ export function Lobby({
     const next = !rankingOpen;
     setRankingOpen(next);
     if (next) {
+      setReplaysOpen(false);
       void loadRanking();
+    }
+  };
+
+  const loadRecentMatches = async () => {
+    setReplaysLoading(true);
+    setReplaysError(null);
+    try {
+      const matches = await onFetchRecentMatches();
+      setRecentMatches(matches);
+    } catch (err) {
+      setReplaysError(
+        err instanceof Error ? err.message : 'No se pudieron cargar las partidas recientes.',
+      );
+    } finally {
+      setReplaysLoading(false);
+    }
+  };
+
+  const toggleReplays = () => {
+    const next = !replaysOpen;
+    setReplaysOpen(next);
+    if (next) {
+      setRankingOpen(false);
+      void loadRecentMatches();
+    }
+  };
+
+  const handleOpenReplay = async (matchId: string) => {
+    setOpeningMatchId(matchId);
+    setReplaysError(null);
+    try {
+      await onOpenReplay(matchId);
+    } catch (err) {
+      setReplaysError(
+        err instanceof Error ? err.message : 'No se pudo abrir el replay.',
+      );
+    } finally {
+      setOpeningMatchId(null);
     }
   };
 
@@ -275,19 +325,101 @@ export function Lobby({
               <p className="brand-subtitle">Estrategia urbana y economía cívica · 32 casillas</p>
             </div>
           </div>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            aria-expanded={rankingOpen}
-            onClick={() => {
-              triggerHaptic('tap');
-              toggleRanking();
-            }}
-          >
-            <Trophy size={15} />
-            Ranking
-          </button>
+          <div className="lobby-header-actions">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              aria-expanded={replaysOpen}
+              onClick={() => {
+                triggerHaptic('tap');
+                toggleReplays();
+              }}
+            >
+              <Film size={15} />
+              Replays
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              aria-expanded={rankingOpen}
+              onClick={() => {
+                triggerHaptic('tap');
+                toggleRanking();
+              }}
+            >
+              <Trophy size={15} />
+              Ranking
+            </button>
+          </div>
         </div>
+
+        {replaysOpen && (
+          <div className="section-card ranking-card" aria-label="Partidas recientes">
+            <div className="lobby-header">
+              <div className="section-head">
+                <Film size={16} className="accent-sky" />
+                <span>Partidas Recientes (Replays)</span>
+              </div>
+              <div className="row-btns">
+                <button
+                  type="button"
+                  className="btn-icon"
+                  aria-label="Actualizar partidas"
+                  disabled={replaysLoading}
+                  onClick={() => void loadRecentMatches()}
+                >
+                  <RefreshCw size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="btn-icon"
+                  aria-label="Cerrar replays"
+                  onClick={() => setReplaysOpen(false)}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+
+            {replaysLoading && <p className="muted-sm">Cargando historial…</p>}
+            {replaysError && <p className="muted-sm">{replaysError}</p>}
+            {!replaysLoading && !replaysError && recentMatches.length === 0 && (
+              <p className="muted-sm">
+                Todavía no hay partidas finalizadas en el servidor.
+              </p>
+            )}
+            {!replaysLoading && !replaysError && recentMatches.length > 0 && (
+              <div className="ranking-list">
+                {recentMatches.map((m) => {
+                  const winner = m.players.find((p) => p.playerId === m.winnerId);
+                  return (
+                    <div key={m.matchId} className="ranking-row">
+                      <div className="replay-match-meta">
+                        <strong className="slot-name">Sala {m.roomCode}</strong>
+                        <span className="muted-xs">
+                          {winner ? `Ganó ${winner.displayName}` : 'Finalizada'} · {m.rounds}r · {m.turns}t
+                        </span>
+                      </div>
+                      {m.hasReplay ? (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-xs"
+                          disabled={openingMatchId === m.matchId}
+                          onClick={() => void handleOpenReplay(m.matchId)}
+                        >
+                          <Play size={12} />
+                          {openingMatchId === m.matchId ? 'Cargando…' : 'Ver Replay'}
+                        </button>
+                      ) : (
+                        <span className="muted-xs">Sin log</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {rankingOpen && (
           <div className="section-card ranking-card" aria-label="Ranking ELO">

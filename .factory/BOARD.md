@@ -1,7 +1,6 @@
 # Metrópolis — Factory Work Board
 
 ## Intake
-- `[P2]` Sistema de repetición de partidas (Replays) desde log de eventos (Phase 2)
 - `[P3]` Tienda cosmética (skins de tablero, fichas, dados) y poderes asimétricos por personaje (Phase 3)
 - `[P3]` Chat de voz/texto completo con moderación y sistema de amigos (Phase 3)
 
@@ -15,7 +14,7 @@
 *(empty)*
 
 ## Review
-*(empty)*
+- `[P2]` #9 **Sistema de repetición de partidas (Replays) desde log de eventos** — Branch `factory/2027-01-02-issue-9-match-replays` (`REVIEW`). Run log: [2027-01-02-issue-9-match-replays.md](runs/2027-01-02-issue-9-match-replays.md)
 
 ## Done
 - `[P2]` #8 **Modo asíncrono con turnos de 24h y hooks de notificaciones Push** — Supports `turnTimeoutMs = 86_400_000` (24h async mode), 7-day `ASYNC_ROOM_TTL_SECONDS` across Redis state/metadata and client `StoredSession`, restart-safe persisted `turnDeadlineAt` enforcement, pluggable `TurnNotificationHook` (`NoopTurnNotificationHook` zero-infra default + `WebhookTurnNotificationHook`) triggered on human game start and turn handoff, and Lobby/HUD async UI (`formatRemainingTime`). Run log: [2027-01-01-issue-8-async-24h-turn-notifications.md](runs/2027-01-01-issue-8-async-24h-turn-notifications.md) (PR [#20](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/20), `5A: APPROVED`, `5B: MERGE_APPROVED`)

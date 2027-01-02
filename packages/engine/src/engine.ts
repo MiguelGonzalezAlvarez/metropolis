@@ -1861,7 +1861,7 @@ export function applyAction(
       }
 
       const trade: TradeOffer = {
-        id: `tr_${state.version}_${state.trades.length + 1}`,
+        id: `tr_${state.turnNumber}_${state.trades.length + 1}`,
         fromPlayerId: playerId,
         toPlayerId: target.id,
         offeredCash,

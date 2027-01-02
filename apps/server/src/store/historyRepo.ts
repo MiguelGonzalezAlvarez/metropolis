@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import type { LeaderboardEntry } from '@metropolis/shared';
+import type { LeaderboardEntry, MatchReplayLog } from '@metropolis/shared';
 import pg from 'pg';
 
 const { Pool } = pg;
@@ -33,6 +33,7 @@ export interface MatchResultRecord {
   startedAt: number;
   endedAt: number;
   players: MatchPlayerRecord[];
+  hasReplay?: boolean;
 }
 
 export interface HistoryRepository {
@@ -40,6 +41,9 @@ export interface HistoryRepository {
   upsertGuestUser(user: GuestUserRecord): Promise<void>;
   recordMatchResult(match: MatchResultRecord): Promise<void>;
   getRecentMatches(limit?: number): Promise<MatchResultRecord[]>;
+  getMatchById(matchId: string): Promise<MatchResultRecord | null>;
+  saveMatchReplay(matchId: string, replay: MatchReplayLog): Promise<void>;
+  getMatchReplay(matchId: string): Promise<MatchReplayLog | null>;
   getPlayerRatings(playerKeys: string[]): Promise<Record<string, LeaderboardEntry>>;
   upsertPlayerRatings(entries: LeaderboardEntry[]): Promise<void>;
   getLeaderboard(limit?: number): Promise<LeaderboardEntry[]>;
@@ -91,6 +95,13 @@ CREATE TABLE IF NOT EXISTS player_ratings (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS match_replays (
+  match_id TEXT PRIMARY KEY REFERENCES matches(id) ON DELETE CASCADE,
+  room_code TEXT NOT NULL,
+  replay_json JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE INDEX IF NOT EXISTS idx_matches_ended_at ON matches (ended_at DESC);
 CREATE INDEX IF NOT EXISTS idx_matches_room_code ON matches (room_code);
 CREATE INDEX IF NOT EXISTS idx_match_players_player_id ON match_players (player_id);
@@ -112,6 +123,7 @@ export class InMemoryHistoryRepository implements HistoryRepository {
   readonly kind = 'memory' as const;
   private readonly users = new Map<string, GuestUserRecord>();
   private readonly matches: MatchResultRecord[] = [];
+  private readonly replays = new Map<string, MatchReplayLog>();
   private readonly ratings = new Map<string, LeaderboardEntry>();
   private readonly maxStored = 200;
 
@@ -127,14 +139,38 @@ export class InMemoryHistoryRepository implements HistoryRepository {
     } else {
       this.matches.unshift(copy);
       if (this.matches.length > this.maxStored) {
-        this.matches.length = this.maxStored;
+        const evicted = this.matches.splice(this.maxStored);
+        for (const removed of evicted) {
+          this.replays.delete(removed.matchId);
+        }
       }
     }
   }
 
   async getRecentMatches(limit = 20): Promise<MatchResultRecord[]> {
     const safeLimit = Math.max(1, Math.min(100, limit));
-    return this.matches.slice(0, safeLimit).map((m) => structuredClone(m));
+    return this.matches.slice(0, safeLimit).map((m) => ({
+      ...structuredClone(m),
+      hasReplay: this.replays.has(m.matchId),
+    }));
+  }
+
+  async getMatchById(matchId: string): Promise<MatchResultRecord | null> {
+    const found = this.matches.find((m) => m.matchId === matchId);
+    if (!found) return null;
+    return {
+      ...structuredClone(found),
+      hasReplay: this.replays.has(found.matchId),
+    };
+  }
+
+  async saveMatchReplay(matchId: string, replay: MatchReplayLog): Promise<void> {
+    this.replays.set(matchId, structuredClone(replay));
+  }
+
+  async getMatchReplay(matchId: string): Promise<MatchReplayLog | null> {
+    const replay = this.replays.get(matchId);
+    return replay ? structuredClone(replay) : null;
   }
 
   async getPlayerRatings(playerKeys: string[]): Promise<Record<string, LeaderboardEntry>> {
@@ -170,6 +206,7 @@ export class InMemoryHistoryRepository implements HistoryRepository {
   async close(): Promise<void> {
     this.users.clear();
     this.matches.length = 0;
+    this.replays.clear();
     this.ratings.clear();
   }
 }
@@ -288,17 +325,18 @@ export class PostgresHistoryRepository implements HistoryRepository {
     const matchesRes = await this.pool.query(
       `
       SELECT
-        id,
-        room_code,
-        winner_id,
-        win_reason,
-        rounds,
-        turns,
-        fast_mode,
-        EXTRACT(EPOCH FROM started_at) * 1000 AS started_at_ms,
-        EXTRACT(EPOCH FROM ended_at) * 1000 AS ended_at_ms
-      FROM matches
-      ORDER BY ended_at DESC
+        m.id,
+        m.room_code,
+        m.winner_id,
+        m.win_reason,
+        m.rounds,
+        m.turns,
+        m.fast_mode,
+        EXTRACT(EPOCH FROM m.started_at) * 1000 AS started_at_ms,
+        EXTRACT(EPOCH FROM m.ended_at) * 1000 AS ended_at_ms,
+        EXISTS (SELECT 1 FROM match_replays mr WHERE mr.match_id = m.id) AS has_replay
+      FROM matches m
+      ORDER BY m.ended_at DESC
       LIMIT $1
       `,
       [safeLimit],
@@ -354,7 +392,111 @@ export class PostgresHistoryRepository implements HistoryRepository {
       startedAt: Math.round(Number(row.started_at_ms)),
       endedAt: Math.round(Number(row.ended_at_ms)),
       players: playersByMatch.get(String(row.id)) ?? [],
+      hasReplay: Boolean(row.has_replay),
     }));
+  }
+
+  async getMatchById(matchId: string): Promise<MatchResultRecord | null> {
+    await this.ensureInitialized();
+    const matchesRes = await this.pool.query(
+      `
+      SELECT
+        m.id,
+        m.room_code,
+        m.winner_id,
+        m.win_reason,
+        m.rounds,
+        m.turns,
+        m.fast_mode,
+        EXTRACT(EPOCH FROM m.started_at) * 1000 AS started_at_ms,
+        EXTRACT(EPOCH FROM m.ended_at) * 1000 AS ended_at_ms,
+        EXISTS (SELECT 1 FROM match_replays mr WHERE mr.match_id = m.id) AS has_replay
+      FROM matches m
+      WHERE m.id = $1
+      LIMIT 1
+      `,
+      [matchId],
+    );
+
+    const row = matchesRes.rows[0];
+    if (!row) return null;
+
+    const playersRes = await this.pool.query(
+      `
+      SELECT
+        player_id,
+        display_name,
+        is_bot,
+        final_balance,
+        final_net_worth,
+        is_bankrupt,
+        bankrupt_order,
+        placement
+      FROM match_players
+      WHERE match_id = $1
+      ORDER BY placement ASC
+      `,
+      [matchId],
+    );
+
+    return {
+      matchId: String(row.id),
+      roomCode: String(row.room_code),
+      winnerId: row.winner_id ? String(row.winner_id) : null,
+      winReason: (row.win_reason as 'last_standing' | 'max_rounds' | null) ?? null,
+      rounds: Number(row.rounds),
+      turns: Number(row.turns),
+      fastMode: Boolean(row.fast_mode),
+      startedAt: Math.round(Number(row.started_at_ms)),
+      endedAt: Math.round(Number(row.ended_at_ms)),
+      players: playersRes.rows.map((p) => ({
+        playerId: String(p.player_id),
+        displayName: String(p.display_name),
+        isBot: Boolean(p.is_bot),
+        finalBalance: Number(p.final_balance),
+        finalNetWorth: Number(p.final_net_worth),
+        isBankrupt: Boolean(p.is_bankrupt),
+        bankruptOrder: p.bankrupt_order === null ? null : Number(p.bankrupt_order),
+        placement: Number(p.placement),
+      })),
+      hasReplay: Boolean(row.has_replay),
+    };
+  }
+
+  async saveMatchReplay(matchId: string, replay: MatchReplayLog): Promise<void> {
+    await this.ensureInitialized();
+    await this.pool.query(
+      `
+      INSERT INTO match_replays (match_id, room_code, replay_json)
+      VALUES ($1, $2, $3::jsonb)
+      ON CONFLICT (match_id) DO UPDATE SET
+        replay_json = EXCLUDED.replay_json
+      `,
+      [matchId, replay.roomCode, JSON.stringify(replay)],
+    );
+  }
+
+  async getMatchReplay(matchId: string): Promise<MatchReplayLog | null> {
+    await this.ensureInitialized();
+    const res = await this.pool.query(
+      `
+      SELECT replay_json
+      FROM match_replays
+      WHERE match_id = $1
+      LIMIT 1
+      `,
+      [matchId],
+    );
+    const row = res.rows[0];
+    if (!row || !row.replay_json) return null;
+    if (typeof row.replay_json === 'string') {
+      try {
+        return JSON.parse(row.replay_json) as MatchReplayLog;
+      } catch {
+        return null;
+      }
+    }
+    return row.replay_json as MatchReplayLog;
   }
 
   async getPlayerRatings(playerKeys: string[]): Promise<Record<string, LeaderboardEntry>> {

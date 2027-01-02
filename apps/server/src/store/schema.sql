@@ -44,6 +44,13 @@ CREATE TABLE IF NOT EXISTS player_ratings (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS match_replays (
+  match_id TEXT PRIMARY KEY REFERENCES matches(id) ON DELETE CASCADE,
+  room_code TEXT NOT NULL,
+  replay_json JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE INDEX IF NOT EXISTS idx_matches_ended_at ON matches (ended_at DESC);
 CREATE INDEX IF NOT EXISTS idx_matches_room_code ON matches (room_code);
 CREATE INDEX IF NOT EXISTS idx_match_players_player_id ON match_players (player_id);

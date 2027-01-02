@@ -11,12 +11,15 @@ import {
   MIN_PLAYERS,
   PLAYER_COLORS,
   PLAYER_TOKENS,
+  type DiceRoll,
   type GameAction,
   type GameErrorCode,
   type GameEvent,
   type GameState,
   type LeaderboardEntry,
+  type MatchReplayLog,
   type QuickEmote,
+  type ReplayStep,
   type RoomConfig,
   type RoomSummary,
   type SocketServerEvents,
@@ -357,6 +360,49 @@ export class RoomManager {
     return created;
   }
 
+  private initReplayLog(state: GameState, startedAt: number): MatchReplayLog {
+    return {
+      roomId: state.roomId,
+      roomCode: state.roomCode,
+      seed: state.seed,
+      startedAt,
+      config: structuredClone(state.config),
+      players: state.playerOrder.map((id) => {
+        const p = state.players[id]!;
+        return {
+          id: p.id,
+          name: p.name,
+          color: p.color,
+          token: p.token,
+          isBot: p.isBot,
+        };
+      }),
+      steps: [],
+    };
+  }
+
+  private extractDiceFromEvents(events: GameEvent[]): DiceRoll | undefined {
+    for (const ev of events) {
+      if (ev.type === 'dice_rolled' && ev.payload) {
+        const p = ev.payload as Partial<DiceRoll>;
+        if (
+          typeof p.die1 === 'number' &&
+          typeof p.die2 === 'number' &&
+          typeof p.total === 'number' &&
+          typeof p.isDoubles === 'boolean'
+        ) {
+          return {
+            die1: p.die1,
+            die2: p.die2,
+            total: p.total,
+            isDoubles: p.isDoubles,
+          };
+        }
+      }
+    }
+    return undefined;
+  }
+
   private emitRoomUpdated(state: GameState): void {
     if (!this.io) return;
     const roomMeta = this.meta.get(state.roomCode);
@@ -523,6 +569,7 @@ export class RoomManager {
       sessionTokens,
       playerKeys,
       recordedMatch: false,
+      replay: this.initReplayLog(state, now),
     };
     this.meta.set(roomCode, roomMeta);
 
@@ -854,8 +901,13 @@ export class RoomManager {
       timestamp: now,
     };
     state.events.push(startEvent);
+    roomMeta.replay = this.initReplayLog(state, now);
 
-    await this.store.set(normalized, state, this.getRoomTtlSeconds(state));
+    const ttl = this.getRoomTtlSeconds(state);
+    await Promise.all([
+      this.store.set(normalized, state, ttl),
+      this.store.setMeta(normalized, roomMeta, ttl),
+    ]);
     this.emitRoomUpdated(state);
     this.emitGameState(state, [startEvent]);
     await this.notifyTurnIfHuman(state, roomMeta, 'game_started');
@@ -885,9 +937,10 @@ export class RoomManager {
     }
 
     const prevActivePlayerId = state.playerOrder[state.activePlayerIndex] ?? null;
+    const now = Date.now();
     const result = applyAction(state, playerId, action, {
       rng: this.rng,
-      now: Date.now(),
+      now,
     });
 
     if (!result.ok) {
@@ -898,7 +951,14 @@ export class RoomManager {
       };
     }
 
-    await this.persistAndBroadcast(result.state, result.events, prevActivePlayerId);
+    const dice = this.extractDiceFromEvents(result.events);
+    await this.persistAndBroadcast(result.state, result.events, prevActivePlayerId, {
+      kind: 'action',
+      playerId,
+      action,
+      now,
+      ...(dice ? { dice } : {}),
+    });
     return {
       ok: true,
       data: { state: result.state, events: result.events },
@@ -1070,14 +1130,25 @@ export class RoomManager {
     state: GameState,
     events: GameEvent[],
     prevActivePlayerId?: string | null,
+    replayStep?: Omit<ReplayStep, 'seq'>,
   ): Promise<void> {
     if (state.phase === 'game_over') {
       this.clearRoomTimers(state.roomCode);
     }
     const ttl = this.getRoomTtlSeconds(state);
-    const [, roomMeta] = await Promise.all([
+    const roomMeta = await this.loadMeta(state.roomCode);
+    let metaUpdated = false;
+    if (replayStep && roomMeta?.replay) {
+      roomMeta.replay.steps.push({
+        ...replayStep,
+        seq: roomMeta.replay.steps.length + 1,
+      });
+      metaUpdated = true;
+    }
+
+    await Promise.all([
       this.store.set(state.roomCode, state, ttl),
-      this.loadMeta(state.roomCode),
+      metaUpdated && roomMeta ? this.store.setMeta(state.roomCode, roomMeta, ttl) : Promise.resolve(),
     ]);
     this.emitRoomUpdated(state);
     this.emitGameState(state, events);
@@ -1147,10 +1218,14 @@ export class RoomManager {
         rounds: state.round,
         turns: state.turnNumber,
         fastMode: state.config.fastMode,
-        startedAt: state.createdAt,
+        startedAt: roomMeta.replay?.startedAt ?? state.createdAt,
         endedAt,
         players,
       });
+
+      if (roomMeta.replay) {
+        await this.history.saveMatchReplay(state.roomId, roomMeta.replay);
+      }
 
       if (state.config.isPublic) {
         const seenKeys = new Set<string>();
@@ -1261,15 +1336,23 @@ export class RoomManager {
     }
 
     const prevActivePlayerId = state.playerOrder[state.activePlayerIndex] ?? null;
+    const now = Date.now();
     const result = applyAction(state, botId, action, {
       rng: this.rng,
-      now: Date.now(),
+      now,
     });
     if (!result.ok) {
       return;
     }
 
-    await this.persistAndBroadcast(result.state, result.events, prevActivePlayerId);
+    const dice = this.extractDiceFromEvents(result.events);
+    await this.persistAndBroadcast(result.state, result.events, prevActivePlayerId, {
+      kind: 'action',
+      playerId: botId,
+      action,
+      now,
+      ...(dice ? { dice } : {}),
+    });
   }
 
   async tickTimers(now: number = Date.now()): Promise<void> {
@@ -1303,7 +1386,12 @@ export class RoomManager {
                 now,
               });
               if (res.ok) {
-                await this.persistAndBroadcast(res.state, res.events, prevActivePlayerId);
+                await this.persistAndBroadcast(res.state, res.events, prevActivePlayerId, {
+                  kind: 'action',
+                  playerId: active.id,
+                  action: { type: 'RESOLVE_AUCTION' },
+                  now,
+                });
               }
             }
           }
@@ -1322,7 +1410,13 @@ export class RoomManager {
             const prevActivePlayerId = state.playerOrder[state.activePlayerIndex] ?? null;
             const res = forceTurnTimeout(state, now, this.rng);
             if (res.ok) {
-              await this.persistAndBroadcast(res.state, res.events, prevActivePlayerId);
+              const dice = this.extractDiceFromEvents(res.events);
+              await this.persistAndBroadcast(res.state, res.events, prevActivePlayerId, {
+                kind: 'timeout',
+                playerId: prevActivePlayerId ?? '',
+                now,
+                ...(dice ? { dice } : {}),
+              });
             }
           }
         }

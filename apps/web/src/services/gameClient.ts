@@ -14,9 +14,11 @@ import {
   type GameEvent,
   type GameState,
   type LeaderboardEntry,
+  type MatchReplayData,
   type MatchmakingMatchFound,
   type MatchmakingQueueStatus,
   type QuickEmote,
+  type RecentMatchSummary,
   type RoomConfig,
   type SocketAck,
   type SocketClientEvents,
@@ -1022,6 +1024,24 @@ export class GameClient {
     }
     const payload = (await res.json()) as { leaderboard?: LeaderboardEntry[] };
     return Array.isArray(payload.leaderboard) ? payload.leaderboard : [];
+  }
+
+  async fetchRecentMatches(limit = 15): Promise<RecentMatchSummary[]> {
+    const res = await fetch(`${getServerUrl()}/api/matches/recent?limit=${encodeURIComponent(String(limit))}`);
+    if (!res.ok) {
+      throw new Error('No se pudo cargar el historial de partidas.');
+    }
+    const payload = (await res.json()) as { matches?: RecentMatchSummary[] };
+    return Array.isArray(payload.matches) ? payload.matches : [];
+  }
+
+  async fetchMatchReplay(matchId: string): Promise<MatchReplayData> {
+    const res = await fetch(`${getServerUrl()}/api/matches/${encodeURIComponent(matchId)}/replay`);
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => ({}))) as { message?: string };
+      throw new Error(errBody.message || 'No se pudo cargar el replay de la partida.');
+    }
+    return (await res.json()) as MatchReplayData;
   }
 
   leaveRoom(): void {
