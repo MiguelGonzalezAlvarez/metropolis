@@ -1,8 +1,8 @@
 # Run Log: 2027-01-02-issue-9-match-replays
 
-- **Status**: `REVIEW`
+- **Status**: `COMPLETED`
 - **Owner / Swarm**: Autonomous AI Software Factory (Metrópolis)
-- **Branch / PR**: `factory/2027-01-02-issue-9-match-replays` -> `main`
+- **Branch / PR**: `factory/2027-01-02-issue-9-match-replays` -> `main` (PR #21)
 
 ## 1. Intake
 - Source: GitHub Issue #9 (`[P2] Sistema de repetición de partidas (Replays) desde log de eventos`) & `.factory/BOARD.md`.
@@ -95,8 +95,12 @@
   - Round 2 (`APPROVED`): Verified pure `setStepIndex` updater + dedicated `useEffect` stop condition in `ReplayViewer.tsx`, split `openReplayFromLobby` / `openReplayFromGameOver` with clean `replayError` reset in `App.tsx`, and confirmed `npm run factory:check` PASS and `npm test --workspace=@metropolis/web` (`10/10` PASS). Authoritative server, pure deterministic engine, Redis/Postgres fallback safety, and anti-copyright compliance verified.
 
 ## 5B. Final Product & Anti-Bloat Gatekeeper (`gatekeeper-5b`)
-- Verdict: `PENDING`
+- Verdict: `MERGE_APPROVED`
 - Rationale:
+  - End-to-end deterministic match replay delivery for Issue #9: ordered `MatchReplayLog` persistence across `GameStore` (memory/Redis) and `HistoryRepository` (memory/PostgreSQL `match_replays`), authoritative `GET /api/matches/:id/replay` reconstructing frames via pure `@metropolis/engine`, deterministic trade IDs across mid-match reconnects, and lightweight `ReplayViewer` controls (play/pause/step/speed/scrubber) reusing `BoardCanvas` and `TileInspector`.
+  - Zero new npm dependencies, zero bloat/dead code, and 100% Metrópolis anti-copyright compliance.
+  - Full GitHub Actions CI (`Verify (IP Guard, Typecheck, Test, Build)`, `SonarCloud Code Analysis`, `GitGuardian Security Checks`) green on PR #21.
 
 ## 6. Done
 - Outcome & follow-ups:
+  - PR [#21](https://github.com/MiguelGonzalezAlvarez/metropolis/pull/21) (`Closes #9`) verified (`5A: APPROVED`, `5B: MERGE_APPROVED`, CI green) and queued for squash-merge into `main`.
