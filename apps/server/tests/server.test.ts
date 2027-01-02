@@ -1519,13 +1519,17 @@ describe('@metropolis/server integration', () => {
     expect(replayData.replay.steps).toHaveLength(6);
     expect(replayData.frames).toHaveLength(7); // initial + 6 steps
 
+    // Frame 4 (after RESPOND_TRADE) reflects tile 3 transferred to Bob
+    expect(replayData.frames[4]!.state.properties[3]?.ownerId).toBe(bobId);
+
     const replayedFinal = replayData.frames[replayData.frames.length - 1]!.state;
     expect(replayedFinal.phase).toBe('game_over');
     expect(replayedFinal.winnerId).toBe(liveFinal.winnerId);
     expect(replayedFinal.winReason).toBe(liveFinal.winReason);
     expect(replayedFinal.players[aliceId]?.balance).toBe(liveFinal.players[aliceId]?.balance);
     expect(replayedFinal.players[bobId]?.isBankrupt).toBe(true);
-    expect(replayedFinal.properties[3]?.ownerId).toBe(bobId);
+    expect(replayedFinal.properties[3]?.ownerId).toBe(liveFinal.properties[3]?.ownerId);
+    expect(replayedFinal.properties[3]?.ownerId).toBeNull();
 
     // Missing replay returns 404
     const missingRes = await fetch(`${baseUrl}/api/matches/unknown-match-id/replay`);
